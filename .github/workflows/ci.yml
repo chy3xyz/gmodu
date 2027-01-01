@@ -13,16 +13,20 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - name: Build Grace v0.5.3 compiler
+      - name: Build hardened Grace compiler
         # Hardened gates (--checked-arith, ffi: .Deny, audit --strict-ffi, NO_COLOR)
-        # are verified with the v0.5.3 production-hardening patch set; override
-        # GRACE_REPO/GRACE_REF to point CI at a branch carrying those patches.
+        # require the production-hardening patch set; upstream v0.5.3 tag does not
+        # carry those gates. Pin the verified fork branch by default and fail
+        # closed if the built compiler lacks the required flags.
         env:
-          GRACE_REPO: ${{ vars.GRACE_REPO || 'https://github.com/egoist/grace.git' }}
-          GRACE_REF: ${{ vars.GRACE_REF || 'v0.5.3' }}
+          GRACE_REPO: ${{ vars.GRACE_REPO || 'https://github.com/chy3xyz/grace.git' }}
+          GRACE_REF: ${{ vars.GRACE_REF || 'harden/prod-philosophy' }}
         run: |
           git clone --depth 1 --branch "$GRACE_REF" "$GRACE_REPO" ../grace
           sh ../grace/bootstrap/build.sh
+          ../grace/build/grace --help | grep -q -- '--checked-arith'
+          ../grace/build/grace --help | grep -q -- '--strict-ffi'
+          NO_COLOR=1 ../grace/build/grace audit src/cli/gmodu.grace --strict-ffi >/dev/null
       - name: Run gmodu CI gate
         env:
           GRACE_BIN: ../grace/build/grace

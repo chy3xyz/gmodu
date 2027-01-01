@@ -26,6 +26,12 @@ impl RbacCatalog {
         RbacCatalog { grants: Dict.new(), portals: Vec[PortalPolicy].new() }
     }
 
+    /// Deep copy so a static catalog slot can be handed to a Router without
+    /// moving out of `static mut` under the strict drop checker.
+    pub fn clone(self) -> RbacCatalog {
+        RbacCatalog { grants: self.grants.clone(), portals: self.portals.clone() }
+    }
+
     pub fn grant(mut self, role: str, permission: str) {
         self.grants.set(role + "|" + permission, "1")
     }

@@ -149,6 +149,8 @@ pub fn default_gmodu_slots() -> StrVec {
     raw.push("g_locks")
     raw.push("g_policy_ok")
     raw.push("g_policy_mode")
+    raw.push("g_pg_pool")
+    raw.push("g_ws_hub")
     dedup_slots(raw)
 }
 

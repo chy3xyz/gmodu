@@ -54,8 +54,16 @@ fn fixture_root() -> str with fs.Read + fs.Write {
     assert fs.mkdir_all(fs.path_join(root, "src/orders"))
     assert fs.mkdir_all(fs.path_join(root, "src/core"))
     assert fs.mkdir_all(fs.path_join(root, "src/empty"))
+    assert fs.mkdir_all(fs.path_join(root, "examples"))
     assert fs.write_text(fs.path_join(root, "src/orders/api.grace"), fixture_source())
     assert fs.write_text(fs.path_join(root, "src/core/notes.grace"), "pub fn health() -> str { \"ok\" }\n")
+    assert fs.write_text(
+        fs.path_join(root, "examples/app.grace"),
+        "routes.push(RouteSpec.new(\"GET\", \"/health\", h_health, RouteMeta.new().public()))\n" +
+        "routes.push(RouteSpec.new(\"POST\", \"/orders\", h_create, RouteMeta.new()))\n" +
+        "routes.push(RouteSpec.new(\"GET\", \"/health\", h_health, RouteMeta.new().public()))\n" +
+        "// routes.push(RouteSpec.new(\"DELETE\", \"/ignored\", h_ignored, RouteMeta.new()))\n",
+    )
     root
 }
 
@@ -122,7 +130,9 @@ test "contract_json emits stable escaped JSON and contract_compact reports count
     assert str.contains(j, "\"public_functions\":[")
     assert str.contains(j, "\"public_types\":[")
     assert str.contains(j, "\"routes\":[\"GET /orders\",\"POST /orders\"]")
+    assert str.contains(j, "\"app_routes\":[\"GET /health\",\"POST /orders\"]")
     assert str.contains(j, "\"dependencies\":[")
+    assert str.contains(j, "\"findings\":0}")
 
     var escaped_files = StrVec.new()
     escaped_files.push("a\"b.grace")
@@ -132,6 +142,7 @@ test "contract_json emits stable escaped JSON and contract_compact reports count
         functions: StrVec.new(),
         types: StrVec.new(),
         routes: StrVec.new(),
+        app_routes: StrVec.new(),
         dependencies: StrVec.new(),
         findings: 0,
     }
@@ -145,6 +156,7 @@ test "contract_json emits stable escaped JSON and contract_compact reports count
     assert str.contains(compact, "public_functions: 4 ")
     assert str.contains(compact, "public_types: 4 ")
     assert str.contains(compact, "routes: 2 GET /orders, POST /orders\n")
+    assert str.contains(compact, "app_routes: 2 GET /health, POST /orders\n")
     assert str.contains(compact, "dependencies: 4 ")
     assert str.contains(compact, "findings: 0\n")
 }

@@ -3,8 +3,11 @@
 //! `scan_module` reads `<root>/src/<module_name>/*.grace` and extracts only the
 //! public boundary: file names, public function signatures (without bodies),
 //! public type names, declared `RouteSpec.new` routes and top-level layer
-//! imports. `contract_json` / `contract_compact` render stable summaries so an
-//! agent can understand a module without reading implementations.
+//! imports. `scan_app_routes` additionally extracts the application-level route
+//! catalog from `<root>/examples/*.grace`, so `api`-layer contracts still expose
+//! the real HTTP surface without leaking handler implementations. `contract_json`
+//! / `contract_compact` render stable summaries so an agent can understand a
+//! module without reading implementations.
 
 use std.fs
 use std.str
@@ -17,6 +20,7 @@ pub struct ModuleContract {
     pub functions: StrVec,
     pub types: StrVec,
     pub routes: StrVec,
+    pub app_routes: StrVec,
     pub dependencies: StrVec,
     pub findings: i64,
 }
@@ -153,6 +157,31 @@ fn looks_like_finding(line: str) -> bool {
     false
 }
 
+/// Extracts declared `RouteSpec.new` routes from `<root>/examples/*.grace`.
+pub fn scan_app_routes(root: str) -> StrVec with fs.Read {
+    var routes = StrVec.new()
+    let dir = fs.path_join(root, "examples")
+    let entries = fs.list_dir(dir)
+    var ei = 0
+    while ei < entries.len() {
+        let name = entries.get(ei)
+        if str.ends_with(name, ".grace") {
+            let lines = fs.read_lines(fs.path_join(dir, name))
+            var li = 0
+            while li < lines.len() {
+                let trimmed = str.trim(lines.get(li))
+                if !is_comment(trimmed) {
+                    let route = extract_route(trimmed)
+                    if str.len(route) > 0 { push_unique(routes, route) }
+                }
+                li += 1
+            }
+        }
+        ei += 1
+    }
+    routes
+}
+
 /// Scans `<root>/src/<module_name>/*.grace` and returns the public contract.
 pub fn scan_module(root: str, take module_name: str) -> ModuleContract with fs.Read {
     var files = StrVec.new()
@@ -202,6 +231,7 @@ pub fn scan_module(root: str, take module_name: str) -> ModuleContract with fs.R
         functions: functions,
         types: types,
         routes: routes,
+        app_routes: scan_app_routes(root),
         dependencies: dependencies,
         findings: findings,
     }
@@ -244,6 +274,14 @@ pub fn contract_json(c: ModuleContract) -> str {
         i += 1
     }
     jb.end_arr()
+    jb.key("app_routes")
+    jb.begin_arr()
+    i = 0
+    while i < c.app_routes.len() {
+        jb.push_str(c.app_routes.get(i))
+        i += 1
+    }
+    jb.end_arr()
     jb.key("dependencies")
     jb.begin_arr()
     i = 0
@@ -252,6 +290,7 @@ pub fn contract_json(c: ModuleContract) -> str {
         i += 1
     }
     jb.end_arr()
+    jb.kv_i64("findings", c.findings)
     jb.end_obj()
     jb.finish()
 }
@@ -264,6 +303,7 @@ pub fn contract_compact(c: ModuleContract) -> str {
     sb.push_str("public_functions: " + str.from_i64(c.functions.len()) + " " + c.functions.join(", ") + "\n")
     sb.push_str("public_types: " + str.from_i64(c.types.len()) + " " + c.types.join(", ") + "\n")
     sb.push_str("routes: " + str.from_i64(c.routes.len()) + " " + c.routes.join(", ") + "\n")
+    sb.push_str("app_routes: " + str.from_i64(c.app_routes.len()) + " " + c.app_routes.join(", ") + "\n")
     sb.push_str("dependencies: " + str.from_i64(c.dependencies.len()) + " " + c.dependencies.join(", ") + "\n")
     sb.push_str("findings: " + str.from_i64(c.findings) + "\n")
     sb.finish()

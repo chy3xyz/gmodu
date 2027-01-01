@@ -68,12 +68,16 @@ fn imported_layer(line: str) -> str {
     let words = str.split(t, " ")
     if words.len() < 2 { return "" }
     let body = words.get(1)
-    for layer in ["core", "api", "data", "runtime", "ai"] {
-        if str.eq(body, layer) || str.starts_with(body, layer + ".") || str.starts_with(body, layer + ".*") {
-            return layer
-        }
-    }
+    if is_layer_ref(body, "core") { return "core" }
+    if is_layer_ref(body, "api") { return "api" }
+    if is_layer_ref(body, "data") { return "data" }
+    if is_layer_ref(body, "runtime") { return "runtime" }
+    if is_layer_ref(body, "ai") { return "ai" }
     ""
+}
+
+fn is_layer_ref(body: str, layer: str) -> bool {
+    str.eq(body, layer) || str.starts_with(body, layer + ".") || str.starts_with(body, layer + ".*")
 }
 
 fn layer_allows(from: str, to: str) -> bool {

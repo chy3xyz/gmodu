@@ -11,6 +11,12 @@ if [ ! -x "$GRACE_BIN" ]; then
 fi
 cd "$ROOT"
 
+echo "== compiler hardening gate =="
+if ! "$GRACE_BIN" --help | grep -q -- '--checked-arith'; then
+    echo "error: $GRACE_BIN lacks --checked-arith (use hardened Grace, e.g. harden/prod-philosophy)" >&2
+    exit 1
+fi
+
 echo "== check sources =="
 for f in src/core/*.grace src/api/*.grace src/data/*.grace src/runtime/*.grace src/ai/*.grace src/cli/*.grace examples/*.grace; do
     "$GRACE_BIN" check "$f" > /dev/null
@@ -27,8 +33,17 @@ done
 echo "== gmodu ci (doctor + harden + selftest) =="
 "$GRACE_BIN" run --checked-arith src/cli/gmodu.grace -- ci .
 
+echo "== gmodu ci --json contract =="
+"$GRACE_BIN" run --checked-arith src/cli/gmodu.grace -- ci . --json | tail -1 | grep -q '"ok":true'
+
 echo "== shop_api end-to-end HTTP self-test (--checked-arith) =="
 "$GRACE_BIN" run --checked-arith examples/shop_api.grace -- --self-test
+
+echo "== full_matrix 17-domain capability self-test (--checked-arith) =="
+"$GRACE_BIN" run --checked-arith examples/full_matrix.grace -- --self-test
+
+echo "== pg_ws_matrix PostgreSQL + WebSocket self-test (--checked-arith, offline) =="
+"$GRACE_BIN" run --checked-arith examples/pg_ws_matrix.grace -- --self-test
 
 echo "== build CLI binary (--checked-arith) =="
 mkdir -p build

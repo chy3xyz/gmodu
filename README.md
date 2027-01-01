@@ -1,144 +1,160 @@
 # gmodu
 
-**用 Grace 构建的模块化单体与 Fail-Closed AI 后端框架** —— 单一原生二进制、零 GC、零外部链接器、能力衰减与静态验证。
+**A modular monolith & fail-closed AI backend framework built in Grace** — single native binary, zero GC, zero external linker, capability attenuation and static verification.
 
-gmodu 以 [zmodu](https://github.com/chy3xyz/zmodu) 的核心架构契约为蓝本，在 [Grace v0.5.3](https://github.com/egoist/grace) 上重新实现：模块依赖图预检、声明式路由与鉴权目录、事务性 Outbox、有界邮箱 Worker、默认拒绝的 AI Guard，以及确定性离线 EvalSuite / TraceLog 回放。
+gmodu reimplements the core architectural contract of [zmodu](https://github.com/chy3xyz/zmodu) on [Grace v0.5.3](https://github.com/egoist/grace): module dependency graph preflight, declarative routing and auth catalog, transactional Outbox, bounded mailbox workers, deny-by-default AI Guard, and deterministic offline EvalSuite / TraceLog replay.
 
-## 快速开始
+## Quick Start
 
-需要 Grace v0.5.3 编译器（`$GRACE_BIN`，默认 `../grace/build/grace`）：
+Requires a Grace compiler with the production hardening patch (`--checked-arith` / `ffi: .Deny` / `audit --strict-ffi`, default branch `harden/prod-philosophy`; `$GRACE_BIN` defaults to `../grace/build/grace`):
 
 ```sh
-# 内置门禁与自检
-$GRACE_BIN run src/cli/gmodu.grace -- ci .
+# Built-in gates and self-test
+$GRACE_BIN run --checked-arith src/cli/gmodu.grace -- ci .
 
-# 端到端 HTTP 参考应用自检（临时端口）
+# End-to-end HTTP reference app self-test (ephemeral port)
 $GRACE_BIN run examples/shop_api.grace -- --self-test
 
-# 启动参考应用
+# Full acceptance matrix across 17 core capability domains (JWT/RBAC/FDE/Raft/AI/OTLP, offline)
+$GRACE_BIN run --checked-arith examples/full_matrix.grace -- --self-test
+
+# Full acceptance matrix + local PostgreSQL integration (parameterized $N, transactions, tenant isolation, FDE)
+GMODU_PG_DSN='postgres://nx3@127.0.0.1:5432/postgres?sslmode=disable' \
+  $GRACE_BIN run --checked-arith examples/full_matrix.grace -- --self-test --pg
+
+# PostgreSQL repository + WebSocket hub self-test (loopback WS, offline)
+$GRACE_BIN run --checked-arith examples/pg_ws_matrix.grace -- --self-test
+
+# ... plus live PostgreSQL (pool, versioned migration, tenant CRUD, LISTEN/NOTIFY)
+GMODU_PG_DSN='postgres://nx3@127.0.0.1:5432/postgres?sslmode=disable' \
+  $GRACE_BIN run --checked-arith examples/pg_ws_matrix.grace -- --self-test --pg
+
+# Run the reference app
 GMODU_SECRET='your-32-byte-secret' $GRACE_BIN run examples/shop_api.grace -- --port 8080
 
-# 从 SQL schema 生成分层骨架（默认打印；--out 显式落盘）
+# Generate a layered scaffold from a SQL schema (prints by default; --out writes to disk)
 $GRACE_BIN run src/cli/gmodu.grace -- scaffold schema.sql --name shop --out ./out
 
-# 生成可编译的 Grace 分层模块（需置于 gmodu 包/工作区内）
+# Generate compilable Grace layered modules (must live inside the gmodu package/workspace)
 $GRACE_BIN run src/cli/gmodu.grace -- scaffold-full schema.sql --name shop --out ./src/app
 
-# 离线 SQL 占位符与注入风险检查
+# Offline SQL placeholder and injection-risk check
 $GRACE_BIN run src/cli/gmodu.grace -- check-sql .
 
-# 从 SQL 生成只读、租户隔离的 EntitySpec 与 fail-closed Agent 绑定
+# Generate a read-only, tenant-scoped EntitySpec and fail-closed Agent binding from SQL
 $GRACE_BIN run src/cli/gmodu.grace -- entity-spec schema.sql
 
-# 签发/校验 Ed25519 策略包（防篡改）
+# Sign / verify Ed25519 policy bundles (tamper-proof)
 $GRACE_BIN run src/cli/gmodu.grace -- policy demo
 $GRACE_BIN run src/cli/gmodu.grace -- policy check bundle.json
 
-# 单模块公开契约摘要（配置 AI/Agent 工具边界，不输出实现体）
+# Single-module public contract summary (for AI/Agent tool boundaries, no implementation bodies)
 $GRACE_BIN run src/cli/gmodu.grace -- context . --module api --format compact
 
-# 规则目录与单条规则解释
+# Rule catalog and explanation for a single rule
 $GRACE_BIN run src/cli/gmodu.grace -- explain-rule --list
 $GRACE_BIN run src/cli/gmodu.grace -- explain-rule b32
 
-# 全量门禁（JSON 精简报告）
+# Full CI gate (compact JSON report)
 $GRACE_BIN run src/cli/gmodu.grace -- ci . --json
 
-# 全量测试
+# Full test suite
 ./tools/ci_check.sh
 ```
 
-## 分层架构
+## Layered Architecture
 
 ```
 core  <-  { api, data, runtime }  <-  ai  <-  cli / examples
 ```
 
-| 层 | 模块 | 职责 |
+| Layer | Modules | Responsibility |
 |---|---|---|
-| `core` | `module`, `app`, `problem`, `eventbus` | 模块图校验、拓扑序、pre-serve 门禁、RFC 7807 错误、有界事件日志 |
-| `api` | `route`, `router`, `middleware`, `jwt`, `rbac`, `metrics`, `tracing`, `schema`, `grpc`, `otlp_export` | 声明式路由表、OpenAPI+JSON Schema、JWT/RBAC/租户、令牌桶、Prometheus/OTLP、gRPC wire 编码 |
-| `data` | `migrate`, `outbox`, `cache`, `singleflight`, `retry`, `redis` | SQLite 迁移、事务性 Outbox+重试/死信、分片缓存、同 key 去重、RESP2 Redis 客户端与有界 Pipeline |
-| `runtime` | `worker`, `supervisor`, `hotbus`, `pool`, `cluster`, `dlock` | 有界邮箱、三种监督策略、HotBus、WorkerPool、ClusterView 读侧路由、租约分布式锁 |
-| `ai` | `guard`, `audit`, `evalsuite`, `policy_bundle` | 默认拒绝 Guard、审批过期、脱敏审计、JSONL 回放与策略 Diff、Ed25519 签名策略包 |
+| `core` | `module`, `app`, `problem`, `eventbus` | Module graph validation, topological order, pre-serve gates, RFC 7807 errors, bounded event log |
+| `api` | `route`, `router`, `middleware`, `jwt`, `rbac`, `metrics`, `tracing`, `schema`, `grpc`, `otlp_export`, `ws`, `ws_hub` | Declarative route table, OpenAPI + JSON Schema, JWT/RBAC/tenant, token bucket, Prometheus/OTLP, gRPC wire encoding, WebSocket upgrade/JWT auth/session hub |
+| `data` | `migrate`, `outbox`, `cache`, `singleflight`, `retry`, `redis`, `pg_store`, `pg_repository`, `pg_migrate`, `pg_events` | SQLite and PostgreSQL migrations, transactional Outbox + retry/dead-letter, sharded cache, same-key deduplication, RESP2 Redis client with bounded Pipeline, `std.postgres` pool + 1-based `$N` tenant repository + LISTEN/NOTIFY |
+| `runtime` | `worker`, `supervisor`, `hotbus`, `pool`, `cluster`, `dlock` | Bounded mailboxes, three supervision strategies, HotBus, WorkerPool, ClusterView read-side routing, lease-based distributed locks |
+| `ai` | `guard`, `audit`, `evalsuite`, `policy_bundle` | Deny-by-default Guard, approval expiry, redacted audit log, JSONL replay and policy diff, Ed25519 signed policy bundles |
 | `cli` | `gmodu`, `scaffold` | `doctor` / `harden` / `ci` / `check` / `scaffold` / `policy` / `selftest` |
 
-## 与 zmodu 核心能力对照
+## Core Capability Comparison with zmodu
 
-| zmodu 能力 | gmodu 实现 | 状态 |
+| zmodu Capability | gmodu Implementation | Status |
 |---|---|---|
-| `ModuleGraph`（缺依赖/成环/重名/_allowed_dependencies_/internal） | `core.module.ModuleGraph` + `Application.from_graph` | 已实现 |
-| `ComptimeRouter`（路由表/鉴权元数据/OpenAPI） | `api.route` + `api.router` + 启动前 fail-closed 校验 | 已实现（预检门禁，非 Zig `inline for`） |
-| JWT + 多门户 RBAC + 多租户 | `api.jwt` + `api.rbac`（恒定时间验签、租户声明校验） | 已实现 |
-| HTTP/1.1 + HTTP/2 + TLS 1.3 + WS + SSE | 复用 `std.http` / `std.h2` / `std.tls` / `std.ws` / `std.sse` | 底座已具备，框架未额外封装 |
-| SQLx / ORM / Migration / Outbox | `std.sqlite` + `data.migrate` + `data.outbox` | 核心已实现（无 ORM / MySQL） |
-| Redis RESP 客户端 | `data.redis`（GET/SET/DEL/INCR/PING + 有界 Pipeline） | 已实现（RESP2 编解码 + TCP） |
-| ShardedCache / Singleflight | `data.cache.ShardedCache` + `data.singleflight.Singleflight` | 核心已实现（TTL 抖动、满拒绝、同 key 去重） |
-| Outbox 重试与死信 | `data.retry.drain_with_policy`（指数退避 + `gmodu_dead_letter`） | 已实现 |
-| 有界邮箱 Worker / 监督树 | `runtime.worker` + `supervisor` + `hotbus` + `pool` | 已实现（有界邮箱、三种监督策略、Fanout、WorkerPool） |
-| Fail-Closed `ai.Guard` / EvalSuite / TraceLog | `ai.guard` + `ai.audit` + `ai.evalsuite` | 核心已实现 |
-| `scaffold` / `doctor` / `harden` / `ci` | `gmodu scaffold` / `doctor` / `harden` / `ci` | 已实现（SQL -> 分层模块与 AGENTS 骨架） |
-| Prometheus `/metrics` / OTLP JSON | `api.metrics.Registry` + `api.tracing.TraceLog` | 已实现（文本 exposition + OTLP JSON spans） |
-| gRPC / OTLP wire 编码 | `api.grpc` + `api.otlp_export` + `api.grpc_server` | 已实现（帧/Varint/Protobuf/`grpc-status` trailer + HTTP/2 unary 服务端传输） |
-| ClusterView / 分布式锁 / 策略包 | `runtime.cluster` + `runtime.dlock` + `ai.policy_bundle` | 读侧路由 + Quorum + fencing token + Ed25519 策略验签 |
-| Raft 复制 / 策略审批持久化 | `runtime.raft` + `runtime.raft_store` + `runtime.raft_transport` + `runtime.raft_cluster` + `data.durable_state` | 已实现（确定性多节点选举/快照追赶 + SQLite 持久化；外部网络传输由调用方驱动） |
-| `context --module` / `explain-rule` / `ci --json` | `cli.context` + `cli.rules` + `cli.ci_report` | 已实现（公开契约摘要、规则解释、限流 JSON 报告） |
+| `ModuleGraph` (missing/self/duplicate dependencies, `_allowed_dependencies_`, internal) | `core.module.ModuleGraph` + `Application.from_graph` | Implemented |
+| `ComptimeRouter` (route table / auth metadata / OpenAPI) | `api.route` + `api.router` + fail-closed preflight validation | Implemented (preflight gate, not Zig `inline for`) |
+| JWT + multi-portal RBAC + multi-tenancy | `api.jwt` + `api.rbac` (constant-time signature check, tenant claim validation) | Implemented |
+| HTTP/1.1 + HTTP/2 + TLS 1.3 + WS + SSE | `api.ws` + `api.ws_hub` + reuses `std.http` / `std.h2` / `std.tls` / `std.ws` / `std.sse` | WS upgrade (`?v=`/JWT) + session hub implemented; no SSE wrapper or protobuf/GOB codec |
+| SQLx / ORM / Migration / Outbox | `std.sqlite` + `data.migrate` + `data.outbox`; `data.pg_store` / `pg_repository` / `pg_migrate` / `pg_events` | SQLite + PostgreSQL repository implemented (no unified driver trait, ORM or MySQL) |
+| PostgreSQL pool + LISTEN/NOTIFY fanout transport | `data.pg_store.PgPool` + `data.pg_events` | Implemented (fail-closed DSN, bounded acquire, whitelisted channels; single-process hub only) |
+| Redis RESP client | `data.redis` (GET/SET/DEL/INCR/PING + bounded Pipeline) | Implemented (RESP2 codec + TCP) |
+| ShardedCache / Singleflight | `data.cache.ShardedCache` + `data.singleflight.Singleflight` | Core implemented (TTL jitter, reject when full, same-key deduplication) |
+| Outbox retry and dead-letter | `data.retry.drain_with_policy` (exponential backoff + `gmodu_dead_letter`) | Implemented |
+| Bounded mailbox Worker / supervision tree | `runtime.worker` + `supervisor` + `hotbus` + `pool` | Implemented (bounded mailbox, three supervision strategies, Fanout, WorkerPool) |
+| Fail-Closed `ai.Guard` / EvalSuite / TraceLog | `ai.guard` + `ai.audit` + `ai.evalsuite` | Core implemented |
+| `scaffold` / `doctor` / `harden` / `ci` | `gmodu scaffold` / `doctor` / `harden` / `ci` | Implemented (SQL -> layered modules and AGENTS skeleton) |
+| Prometheus `/metrics` / OTLP JSON | `api.metrics.Registry` + `api.tracing.TraceLog` | Implemented (text exposition + OTLP JSON spans) |
+| gRPC / OTLP wire encoding | `api.grpc` + `api.otlp_export` + `api.grpc_server` | Implemented (frames/Varint/Protobuf/`grpc-status` trailer + HTTP/2 unary server transport) |
+| ClusterView / distributed locks / policy bundles | `runtime.cluster` + `runtime.dlock` + `ai.policy_bundle` | Read-side routing + Quorum + fencing token + Ed25519 policy verification |
+| Raft replication / durable policy approvals | `runtime.raft` + `runtime.raft_store` + `runtime.raft_transport` + `runtime.raft_cluster` + `data.durable_state` | Implemented (deterministic multi-node election/snapshot catch-up + SQLite persistence; external network transport is driven by the caller) |
+| `context --module` / `explain-rule` / `ci --json` | `cli.context` + `cli.rules` + `cli.ci_report` | Implemented (public contract summary, rule explanations, bounded JSON report) |
+| FDE EntitySpec / Agent read-only data binding | `cli.entity_spec` + `data.scope_sql` + `gmodu entity-spec` | Implemented (DDL sensitive-column exclusion, tenant column detection, fail-closed `shadow` + `max_risk=read` binding) |
 
-## 0.8.0 新增能力
+## New in 0.8.0
 
-- **Raft 多节点集群驱动**：`runtime.raft_cluster` 以确定性错峰选举超时、投票授权与多数派判定、leader 心跳、日志多数派提交与落后节点 `install_snapshot` 追赶串起 `raft`/`raft_store`/`raft_transport`；同 term 单 leader 脑裂防护可静态检查。`shop_api` 启动完成三节点确定性选举并在订单提交时推进集群复制。
-- **模块公开契约摘要**：`gmodu context <dir> [--module name] [--format json|compact|text]` 抽取 `public_files`/`public_functions`/`public_types`/`routes`/`dependencies`，不输出私有函数与实现体（对齐 zmodu `context --module`）。
-- **规则解释与治理门禁**：`gmodu explain-rule <id | --list>` 输出 summary/exact_condition/bad_example/good_example/ignore_syntax/fix_hint；`cli.audit_rules` 新增 b32（缺租户列 WHERE，阻断）、b33/b34/b35（advisory）与 `// audit: ignore <rule>` 豁免；`gmodu ci --json` 输出精简报告与限流错误日志。
+- **Raft multi-node cluster driver**: `runtime.raft_cluster` wires together `raft`/`raft_store`/`raft_transport` with deterministic staggered election timeouts, vote grants and majority election, leader heartbeats, quorum log commits, and `install_snapshot` catch-up for lagging nodes; same-term single-leader split-brain protection is statically checkable. `shop_api` completes a deterministic three-node election at startup and advances cluster replication on order submission.
+- **Module public contract summary**: `gmodu context <dir> [--module name] [--format json|compact|text]` extracts `public_files`/`public_functions`/`public_types`/`routes`/`app_routes`/`dependencies`/`findings`, where `app_routes` is the application-layer route catalog declared under `examples/`; private functions and implementation bodies are never emitted (aligned with zmodu `context --module`).
+- **Rule explanations and governance gates**: `gmodu explain-rule <id | --list>` outputs summary/exact_condition/bad_example/good_example/ignore_syntax/fix_hint; `cli.audit_rules` adds b32 (blocking, missing tenant predicate), b33/b34/b35 (advisory), and `// audit: ignore <rule>` exemptions; `gmodu ci --json` outputs a compact report and a bounded error log.
 
-## 0.7.0 新增能力
+## New in 0.7.0
 
-- **Raft RPC 传输**：`runtime.raft_transport` 提供 `RequestVote`/`AppendEntries`/`Heartbeat`/`InstallSnapshot` JSON 编解码、`handle_rpc_with_stats` 状态机分发、确定性心跳节奏与带超时的 TCP 发送（失败优雅降级）。
-- **HTTP/2 gRPC 服务端**：`api.grpc_server` 基于 `std.h2.H2ServerConn` 实现 unary 方法注册、5 字节帧分发、`grpc-status` trailer 与每连接 16 请求上限的 `serve_one_tcp`。
-- **OTLP 采样与 KMS Provider**：`api.sampling` 提供 always_on/off 与确定性 `trace_id_ratio`（千分比 + 有界 `max_traces`）；`ai.kms` 提供环境变量与密封清单 provider（密钥准入 + kid 白名单，统计信息永不输出明文）。`shop_api` 用采样门禁控制 span 写入，用密封清单 provider 管理签名密钥。
+- **Raft RPC transport**: `runtime.raft_transport` provides `RequestVote`/`AppendEntries`/`Heartbeat`/`InstallSnapshot` JSON codecs, `handle_rpc_with_stats` state-machine dispatch, deterministic heartbeat cadence, and TCP sending with timeouts (graceful degradation on failure).
+- **HTTP/2 gRPC server**: `api.grpc_server` builds on `std.h2.H2ServerConn` for unary method registration, 5-byte frame dispatch, `grpc-status` trailers, and `serve_one_tcp` with a 16-request-per-connection cap.
+- **OTLP sampling and KMS provider**: `api.sampling` provides always_on/off and deterministic `trace_id_ratio` (per-mille ratio + bounded `max_traces`); `ai.kms` provides environment-variable and sealed-manifest providers (secret admission + kid allowlist; stats never leak plaintext). `shop_api` uses a sampling gate to control span writes and a sealed-manifest provider to manage signing keys.
 
-## 0.6.0 新增能力
+## New in 0.6.0
 
-- **Raft 持久化与快照**：`runtime.raft_store` 将 term/投票/commit/日志/快照写入 SQLite（`gmodu_raft_log`/`gmodu_raft_meta`/`gmodu_raft_snapshot`），支持 `to_bytes`/`from_bytes` 重启恢复与日志压缩；`shop_api` 订单事件同时落持久化日志。
-- **租户作用域 SQL**：`data.scope_sql.render_scoped` 将 scope 的 `$N` 自动重编号到 `head_args` 之后，避免参数撞号把值绑进租户条件；`tenant_scope` 做标识符白名单校验。
-- **FDE EntitySpec / Agent 绑定**：`gmodu entity-spec <schema.sql>` 输出只读、租户隔离的 `EntitySpec`（自动排除 `password`/`secret`/`token`/`hash` 等敏感列）与 fail-closed `shadow` Agent 绑定。
-- **OTLP/gRPC 上报客户端**：`api.otlp_client` 走 `std.h2` HTTP/2 + gRPC 帧，支持 TLS/h2c 与 `fail_open`（上报失败不影响主请求；由独立 exporter 进程调用以避开 handler 的 `with net.Tcp` 能力行）。
-- **租户作用域仓储**：`data.repository` 提供标识符白名单 + `sql_quote` 参数化的 `insert`/`find_tenant`/`update_tenant`/`delete_tenant`。
+- **Raft persistence and snapshots**: `runtime.raft_store` writes term/vote/commit/log/snapshot to SQLite (`gmodu_raft_log`/`gmodu_raft_meta`/`gmodu_raft_snapshot`), supporting `to_bytes`/`from_bytes` restart recovery and log compaction; `shop_api` also persists order events to the durable log.
+- **Tenant-scoped SQL**: `data.scope_sql.render_scoped` automatically renumbers scope `$N` placeholders after `head_args`, avoiding parameter collisions that bind values into tenant predicates; `tenant_scope` validates identifiers against an allowlist.
+- **FDE EntitySpec / Agent binding**: `gmodu entity-spec <schema.sql>` emits a read-only, tenant-isolated `EntitySpec` (automatically excluding sensitive columns such as `password`/`secret`/`token`/`hash`) and a fail-closed `shadow` Agent binding.
+- **OTLP/gRPC exporter client**: `api.otlp_client` uses `std.h2` HTTP/2 + gRPC frames, supports TLS/h2c and `fail_open` (export failures do not affect the main request; invoked by a separate exporter process to avoid the handler's `with net.Tcp` capability line).
+- **Tenant-scoped repository**: `data.repository` provides `insert`/`find_tenant`/`update_tenant`/`delete_tenant` with identifier allowlist + `sql_quote` parameterization.
 
-## 0.5.0 新增能力
+## New in 0.5.0
 
-- **声明式提取与校验**：`api.extract`（path/query/header/JSON 类型化提取与范围检查）、`api.validator`（`FieldRule` 必填/长度/整数范围，422 `validation_failed` RFC7807）。
-- **离线 SQL 检查**：`data.check_sql` + `gmodu check-sql <dir>`，静态核对 `?` / `$N` 占位符平衡与单引号插值注入风险，已纳入 `gmodu ci`。
-- **Raft 复制状态机**：`runtime.raft`（term/选举/多数派提交/日志复制/joint 成员变更的确定性状态机，网络传输留待后续）。
-- **版本化密钥环**：`ai.keyring`（kid 轮换、旧密钥验签宽限期、撤销、`sign_hs256`/`verify_hs256`）；`POST /auth/rotate` 演示签发密钥实时轮换，旧 token 立即失效。
-- **可编译脚手架**：`gmodu scaffold-full` 从 SQL 生成可直接 `grace check` 通过的 model/repository/api/package 分层模块。
+- **Declarative extraction and validation**: `api.extract` (typed path/query/header/JSON extraction with range checks) and `api.validator` (`FieldRule` required/length/integer range, 422 `validation_failed` RFC7807).
+- **Offline SQL check**: `data.check_sql` + `gmodu check-sql <dir>` statically check `?` / `$N` placeholder balance and single-quote interpolation injection risks; included in `gmodu ci`.
+- **Raft replication state machine**: `runtime.raft` (deterministic state machine for term/election/quorum commit/log replication/joint membership changes; network transport deferred to a later release).
+- **Versioned keyring**: `ai.keyring` (kid rotation, grace window for old-key verification, revocation, `sign_hs256`/`verify_hs256`); `POST /auth/rotate` demonstrates live signing-key rotation with immediate invalidation of old tokens.
+- **Compilable scaffold**: `gmodu scaffold-full` generates model/repository/api/package layered modules from SQL that pass `grace check` directly.
 
-## P0 生产门禁（0.4.0）
+## P0 Production Gates (0.4.0)
 
-- **单 worker 强约束**：`runtime.guardrails.enforce_single_worker(1)` 在启动前拒绝 `workers != 1`（Grace v0.5.3 无 race freedom 证明，`static mut` 仅允许受控单 worker）；`WorkerPolicy.gate` 可校验允许的静态槽位清单。
-- **持久化租约与审批**：`data.durable_state` 把 fencing token 租约与 AI 审批写入 SQLite（`gmodu_leases` / `gmodu_approvals`），跨进程/重启有效；`POST /ai/approve` 写审批、`POST /outbox/drain` 校验 leader 租约后执行重试。
-- **密钥准入**：`core.secret.validate_secret` 拒绝空、默认开发口令、短与低熵串；生产启动要求 `GMODU_SECRET` ≥32 高熵字符，否则 fail-closed 退出。
-- **HTTP 超时预算**：`api.timeout.TimeoutBudget` 提供 header/read/idle 阶段预算与 body 限额，响应头 `X-Gmodu-Timeout-Budget` 公开预算契约。
-- **CI 测试门禁**：`gmodu ci` 现直接调用 `$GRACE_BIN test --checked-arith` 扫描 `tests/*.grace` 并汇总失败。
+- **Single-worker enforcement**: `runtime.guardrails.enforce_single_worker(1)` rejects `workers != 1` before startup (Grace v0.5.3 has no race-freedom proof; `static mut` is allowed only under a controlled single worker); `WorkerPolicy.gate` validates the list of permitted static slots.
+- **Durable leases and approvals**: `data.durable_state` persists fencing-token leases and AI approvals to SQLite (`gmodu_leases` / `gmodu_approvals`), valid across processes and restarts; `POST /ai/approve` writes an approval and `POST /outbox/drain` verifies the leader lease before executing retries.
+- **Secret admission**: `core.secret.validate_secret` rejects empty, default development, short, and low-entropy strings; production startup requires a high-entropy `GMODU_SECRET` of at least 32 characters or exits fail-closed.
+- **HTTP timeout budget**: `api.timeout.TimeoutBudget` provides header/read/idle stage budgets and body limits; response header `X-Gmodu-Timeout-Budget` exposes the budget contract.
+- **CI test gate**: `gmodu ci` now invokes `$GRACE_BIN test --checked-arith` directly to scan `tests/*.grace` and aggregate failures.
 
-## 生产加固（基于 Grace v0.5.3 加固补丁）
+## Production Hardening (based on the Grace v0.5.3 hardening patch)
 
-`package.grace` 与 `tools/ci_check.sh` 默认启用 Grace 生产加固：
+`package.grace` and `tools/ci_check.sh` enable Grace production hardening by default:
 
-- `ffi: .Deny`：根清单与 `std` 依赖均拒绝外部 FFI，`grace audit src/cli/gmodu.grace --strict-ffi` 报告 `0 extern block(s)`；
-- 最小权限 `caps` / `test_caps`：仅授予实际使用的 `[.Stdio, .FsRead, .FsWrite, .NetListen, .NetHttp, .NetTcp, .Clock, .Env]`，新增能力需经最小权限评估；
-- `--checked-arith`：所有 `grace test`、`grace run`、`grace build` 均开启有符号整数溢出陷阱；哈希等有意环绕运算显式用 `.wrapping_mul` 与位掩码（见 `data.cache.hash`）；
-- `NO_COLOR=1`：CI 中 grepping CLI 输出时避免 TTY/颜色干扰；
-- 运行时 trap 自带 `file:line`，便于定位负向用例。
+- `ffi: .Deny`: both the root manifest and `std` dependencies deny external FFI; `grace audit src/cli/gmodu.grace --strict-ffi` reports `0 extern block(s)`;
+- Least-privilege `caps` / `test_caps`: only actually used capabilities are granted (`[.Stdio, .FsRead, .FsWrite, .NetListen, .NetHttp, .NetTcp, .Clock, .Env]`); adding a capability requires a least-privilege review;
+- `--checked-arith`: all `grace test`, `grace run`, `grace build` invocations enable signed integer overflow traps; intentional wrap-around operations such as hashing explicitly use `.wrapping_mul` and bitmasks (see `data.cache.hash`);
+- `NO_COLOR=1`: avoids TTY/color interference when grepping CLI output in CI;
+- Runtime traps include `file:line` to locate negative test cases quickly.
 
-## 设计边界（诚实说明）
+## Design Boundaries (Honest Notes)
 
-- **预检而非 Zig 编译期 `inline for`**：Grace v0.5.3 没有 `@ast_macro` 或 comptime tuple 展开，`RouteSpec` 表由 `Router.validate()` 与 `gmodu check/doctor` 在接流量前强校验并阻断，等价于 zmodu 的 `doctor` 门而非 `comptime` 报错。
-- **零运行期反射**：依赖注入与路由必须显式声明；不提供全局状态注入黑魔法。
-- **显式所有权**：含 RAII handle 的图对象通过 `take` 转移所有权（`Application.from_graph`），避免浅拷贝与双重释放。
-- **单进程身份校验**：鉴权在 router 层完成，不向 handler 转发客户端可篡改的身份头；多 worker 下鉴权结果仍一致。
+- **Preflight rather than Zig comptime `inline for`**: Grace v0.5.3 has no `@ast_macro` or comptime tuple expansion; the `RouteSpec` table is strictly validated and blocked by `Router.validate()` and `gmodu check/doctor` before serving traffic, equivalent to zmodu's `doctor` gate rather than a `comptime` error.
+- **Zero runtime reflection**: dependency injection and routing must be declared explicitly; no global-state injection magic.
+- **Explicit ownership**: graph objects containing RAII handles transfer ownership via `take` (`Application.from_graph`), avoiding shallow copies and double frees.
+- **Single-process identity verification**: authentication is performed in the router layer; client-tamperable identity headers are never forwarded to handlers; auth results remain consistent even with multiple workers.
 
-详见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)、[docs/ROUTE_TABLE.md](docs/ROUTE_TABLE.md)、[docs/FAIL_CLOSED_AI.md](docs/FAIL_CLOSED_AI.md) 与 [AGENTS.md](AGENTS.md)。
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/ROUTE_TABLE.md](docs/ROUTE_TABLE.md), [docs/FAIL_CLOSED_AI.md](docs/FAIL_CLOSED_AI.md) and [AGENTS.md](AGENTS.md).
 
-## 许可证
+## License
 
 MIT

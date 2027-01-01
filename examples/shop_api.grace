@@ -369,7 +369,7 @@ fn h_ai_propose(req: Request) -> Response {
     }
     let d = g_guard.evaluate_str(pid, tool, risk, "orders", "{}", time.unix_sec())
     g_guard.revoke(pid)
-    let _ = g_audit.append(audit.AuditEntry.new(time.unix_sec(), "agent", tool, d.verdict, pid))
+    let _ = g_audit.append(audit.AuditEntry.new(time.unix_sec(), "agent", tool, str.concat(d.verdict, ""), pid))
     if g_sampling.should_sample(span.trace_id) {
         let _ = g_traces.finish(span, time.unix_ms(), tracing.STATUS_OK)
     }
@@ -467,7 +467,7 @@ fn build_server() -> HttpServer {
     assert guardrails.enforce_single_worker(1)
     var srv = HttpServer.new()
     srv.workers(1)
-    var router = Router.new(g_secret, "web", g_catalog, g_limiter, g_timeout.max_body_bytes)
+    var router = Router.new(g_secret, "web", g_catalog.clone(), g_limiter, g_timeout.max_body_bytes)
     var routes = build_routes()
     var i: i64 = 0
     while i < routes.len() {

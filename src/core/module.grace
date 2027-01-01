@@ -72,7 +72,7 @@ impl ModuleGraph {
         }
     }
 
-    pub fn add(mut self, spec: ModuleSpec) {
+    pub fn add(mut self, take spec: ModuleSpec) {
         self.nodes.push(spec)
     }
 

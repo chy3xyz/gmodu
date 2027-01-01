@@ -79,7 +79,7 @@ test "pipeline enforces capacity bound with zero socket I/O" {
     while i < 3 {
         args.clear()
         args.push("PING")
-        cmds.push(args)
+        cmds.push(args.clone())
         i += 1
     }
     let res = c.pipeline(cmds)
