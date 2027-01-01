@@ -13,7 +13,7 @@ cd "$ROOT"
 
 echo "== compiler hardening gate =="
 if ! "$GRACE_BIN" --help | grep -q -- '--checked-arith'; then
-    echo "error: $GRACE_BIN lacks --checked-arith (use hardened Grace, e.g. harden/prod-philosophy)" >&2
+    echo "error: $GRACE_BIN lacks --checked-arith (use hardened Grace, e.g. harden/swarm-prod)" >&2
     exit 1
 fi
 

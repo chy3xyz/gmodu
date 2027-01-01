@@ -6,7 +6,7 @@ gmodu reimplements the core architectural contract of [zmodu](https://github.com
 
 ## Quick Start
 
-Requires a Grace compiler with the production hardening patch (`--checked-arith` / `ffi: .Deny` / `audit --strict-ffi`, default branch `harden/prod-philosophy`; `$GRACE_BIN` defaults to `../grace/build/grace`):
+Requires a Grace compiler with the production hardening patch (`--checked-arith` / `ffi: .Deny` / `audit --strict-ffi`, default branch `harden/swarm-prod`; `$GRACE_BIN` defaults to `../grace/build/grace`):
 
 ```sh
 # Built-in gates and self-test

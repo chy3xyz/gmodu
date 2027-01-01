@@ -20,7 +20,7 @@ jobs:
         # closed if the built compiler lacks the required flags.
         env:
           GRACE_REPO: ${{ vars.GRACE_REPO || 'https://github.com/chy3xyz/grace.git' }}
-          GRACE_REF: ${{ vars.GRACE_REF || 'harden/prod-philosophy' }}
+          GRACE_REF: ${{ vars.GRACE_REF || 'harden/swarm-prod' }}
         run: |
           git clone --depth 1 --branch "$GRACE_REF" "$GRACE_REPO" ../grace
           sh ../grace/bootstrap/build.sh
