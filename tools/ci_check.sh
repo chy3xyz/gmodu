@@ -4,6 +4,7 @@ set -eu
 export NO_COLOR=1
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 GRACE_BIN=${GRACE_BIN:-"$ROOT/../grace/build/grace"}
+export GRACE_BIN
 if [ ! -x "$GRACE_BIN" ]; then
     echo "error: Grace compiler not found at $GRACE_BIN (set GRACE_BIN)" >&2
     exit 1

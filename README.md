@@ -64,6 +64,14 @@ core  <-  { api, data, runtime }  <-  ai  <-  cli / examples
 | ClusterView / 分布式锁 / 策略包 | `runtime.cluster` + `runtime.dlock` + `ai.policy_bundle` | 读侧路由 + Quorum + fencing token + Ed25519 策略验签 |
 | Raft 复制 / OTLP gRPC 服务端 / 策略审批持久化 | — | 未实现（见 `docs/ARCHITECTURE.md`） |
 
+## P0 生产门禁（0.4.0）
+
+- **单 worker 强约束**：`runtime.guardrails.enforce_single_worker(1)` 在启动前拒绝 `workers != 1`（Grace v0.5.3 无 race freedom 证明，`static mut` 仅允许受控单 worker）；`WorkerPolicy.gate` 可校验允许的静态槽位清单。
+- **持久化租约与审批**：`data.durable_state` 把 fencing token 租约与 AI 审批写入 SQLite（`gmodu_leases` / `gmodu_approvals`），跨进程/重启有效；`POST /ai/approve` 写审批、`POST /outbox/drain` 校验 leader 租约后执行重试。
+- **密钥准入**：`core.secret.validate_secret` 拒绝空、默认开发口令、短与低熵串；生产启动要求 `GMODU_SECRET` ≥32 高熵字符，否则 fail-closed 退出。
+- **HTTP 超时预算**：`api.timeout.TimeoutBudget` 提供 header/read/idle 阶段预算与 body 限额，响应头 `X-Gmodu-Timeout-Budget` 公开预算契约。
+- **CI 测试门禁**：`gmodu ci` 现直接调用 `$GRACE_BIN test --checked-arith` 扫描 `tests/*.grace` 并汇总失败。
+
 ## 生产加固（基于 Grace v0.5.3 加固补丁）
 
 `package.grace` 与 `tools/ci_check.sh` 默认启用 Grace 生产加固：

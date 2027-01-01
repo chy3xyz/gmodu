@@ -4,7 +4,12 @@
 //   ModuleGraph preflight -> declarative RouteSpec table -> JWT/RBAC/tenant gate
 //   -> SQLite + transactional Outbox -> bounded EventBus/Worker/Swarm
 //   -> Fail-Closed AI Guard + redacted AuditLog + deterministic EvalSuite
-//   -> Prometheus metrics + OTLP trace export + Singleflight/Outbox retry.
+//   -> Prometheus metrics + OTLP trace export + Singleflight/Outbox retry
+//   -> P0 production gates: single worker, secret admission, durable leases/
+//      approvals, HTTP timeout budget.
+//
+// Production: GMODU_SECRET must be a >=32 char high-entropy string.
+// Self-test:  grace run examples/shop_api.grace -- --self-test
 //
 //   grace run examples/shop_api.grace -- --self-test
 //   grace run examples/shop_api.grace -- --port 8080
@@ -19,6 +24,7 @@ use std.cli.{Cli}
 use std.json.{JsonBuilder, JsonDoc}
 use core.module.{ModuleGraph, ModuleSpec}
 use core.eventbus.{EventBus, Event}
+use core.secret.{validate_secret, secret_error}
 use api.route.{RouteSpec, RouteMeta, AUTH_PUBLIC, openapi_json}
 use api.router.{Router}
 use api.jwt
@@ -29,7 +35,9 @@ use api.tracing
 use api.schema
 use api.grpc
 use api.otlp_export
+use api.timeout
 use data.migrate
+use data.durable_state
 use data.outbox
 use data.singleflight
 use data.retry
@@ -38,7 +46,7 @@ use runtime.supervisor
 use runtime.hotbus
 use runtime.pool
 use runtime.cluster
-use runtime.dlock
+use runtime.guardrails
 use ai.guard
 use ai.policy_bundle
 use ai.audit
@@ -61,7 +69,9 @@ static mut g_sup: supervisor.Supervisor = 0
 static mut g_hot: hotbus.HotBus = 0
 static mut g_pool: pool.WorkerPool = 0
 static mut g_cluster: cluster.ClusterView = 0
-static mut g_locks: dlock.LockManager = 0
+static mut g_timeout: timeout.TimeoutBudget = 0
+static mut g_lease_token: i64 = 0
+static mut g_secret_ok: bool = false
 static mut g_policy_ok: bool = false
 static mut g_policy_mode: str = ""
 
@@ -79,17 +89,22 @@ fn build_graph() -> ModuleGraph {
     g
 }
 
-fn store_init() {
-    // Example-only default; production deployments must set GMODU_SECRET.
-    g_secret = sys.env("GMODU_SECRET") ?? "example-only-dev-secret-change-me"
+fn store_init(take secret_key: str) {
+    assert validate_secret(secret_key, 32)
+    g_secret = secret_key
+    g_secret_ok = true
     g_db = Sqlite.open_memory()
     assert migrate.apply(g_db, 1, "orders_init",
         "CREATE TABLE orders(id INTEGER PRIMARY KEY AUTOINCREMENT, tenant TEXT NOT NULL, title TEXT NOT NULL)")
+    assert durable_state.ensure_tables(g_db)
+    g_lease_token = durable_state.acquire_lease(g_db, "shop-api-leader", "shop-api", 60000, time.unix_ms())
+    assert g_lease_token > 0
+    g_timeout = timeout.TimeoutBudget.new(2000, 5000, 10000, 65536)
     g_bus = EventBus.new(64)
     g_bus.on("order.created", on_order_created)
     g_worker = WorkerMailbox.new(16)
     g_catalog = RbacCatalog.new()
-    g_catalog.grant("admin", "order:read|order:write|order:cancel|ai:propose")
+    g_catalog.grant("admin", "order:read|order:write|order:cancel|ai:propose|ai:approve")
     g_catalog.grant("member", "order:read|order:write")
     g_catalog.portal("web", "admin|member")
     g_catalog.portal("ops", "admin")
@@ -115,8 +130,6 @@ fn store_init() {
     g_cluster.add(cluster.Member.new("node-local", "127.0.0.1:8080", 10))
     g_cluster.add(cluster.Member.new("node-replica", "127.0.0.1:8081", 20))
     g_cluster.bump_epoch()
-    g_locks = dlock.LockManager.new(16)
-    let _ = g_locks.acquire("orders-ledger", "shop-api", 60000, time.unix_ms())
     g_audit = audit.AuditLog.new(128)
     g_events = StrVec.new()
     g_registry = metrics.Registry.new(32)
@@ -134,6 +147,7 @@ fn store_init() {
 fn h_health(_req: Request) -> Response {
     let _ = g_registry.inc("gmodu_health_checks_total")
     Response.json("{\"status\":\"ok\",\"service\":\"gmodu-shop\"}")
+        .header("X-Gmodu-Timeout-Budget", g_timeout.header_value())
 }
 
 fn h_metrics(_req: Request) -> Response {
@@ -151,10 +165,13 @@ fn h_otlp_grpc(_req: Request) -> Response {
 fn h_runtime(_req: Request) -> Response {
     var jb = JsonBuilder.new()
     jb.begin_obj()
+    jb.kv_bool("secret_ok", g_secret_ok)
     jb.kv_bool("policy_ok", g_policy_ok)
     jb.kv_str("policy_mode", g_policy_mode)
+    jb.kv_i64("lease_token", g_lease_token)
+    jb.kv_raw("timeout", g_timeout.stats_json())
+    jb.kv_raw("durable", durable_state.stats_json(g_db))
     jb.kv_raw("cluster", g_cluster.stats_json())
-    jb.kv_raw("locks", g_locks.stats_json())
     jb.kv_raw("supervisor", g_sup.stats_json())
     jb.kv_raw("hotbus", g_hot.stats_json())
     jb.kv_raw("pool", g_pool.stats_json())
@@ -176,7 +193,7 @@ fn h_login(req: Request) -> Response {
     if str.len(tenant) == 0 || str.len(role) == 0 {
         return Response.json(422, "{\"error\":\"tenant and role required\"}")
     }
-    let perms = if str.eq(role, "admin") { "order:read|order:write|order:cancel|ai:propose" } else { "order:read|order:write" }
+    let perms = if str.eq(role, "admin") { "order:read|order:write|order:cancel|ai:propose|ai:approve" } else { "order:read|order:write" }
     let tok = jwt.sign(g_secret, "user-" + role, tenant, role, perms, "web", 3600, time.unix_sec())
     var jb = JsonBuilder.new()
     jb.begin_obj()
@@ -249,7 +266,12 @@ fn h_ai_propose(req: Request) -> Response {
     let tool = doc.get_str("tool")
     let risk = doc.get_str("risk")
     let span = tracing.TraceLog.begin("trace-" + pid, "span-" + pid, "ai.propose", time.unix_ms())
+    // Approvals live in SQLite, so they survive restarts and are shared across instances.
+    if durable_state.approval_valid(g_db, pid, time.unix_sec()) {
+        g_guard.grant(pid, time.unix_sec() + 3600)
+    }
     let d = g_guard.evaluate_str(pid, tool, risk, "orders", "{}", time.unix_sec())
+    g_guard.revoke(pid)
     let _ = g_audit.append(audit.AuditEntry.new(time.unix_sec(), "agent", tool, d.verdict, pid))
     let _ = g_traces.finish(span, time.unix_ms(), tracing.STATUS_OK)
     var jb = JsonBuilder.new()
@@ -261,6 +283,35 @@ fn h_ai_propose(req: Request) -> Response {
     if str.eq(d.verdict, guard.VERDICT_ALLOW) { return Response.json(200, jb.finish()) }
     if str.eq(d.verdict, guard.VERDICT_SHADOW) { return Response.json(202, jb.finish()) }
     Response.json(403, jb.finish())
+}
+
+fn h_ai_approve(req: Request) -> Response {
+    let doc = req.json()
+    if !doc.is_valid() { return Response.json(400, "{\"error\":\"invalid JSON\"}") }
+    let pid = doc.get_str("id")
+    let tool = doc.get_str("tool")
+    let risk = doc.get_str("risk")
+    let target = doc.get_str("target")
+    let now = time.unix_sec()
+    if !durable_state.grant_approval(g_db, pid, tool, risk, target, now + 3600, now) {
+        return Response.json(500, "{\"error\":\"approval write failed\"}")
+    }
+    let _ = g_audit.append(audit.AuditEntry.new(now, "approver", tool, "approved", pid))
+    Response.json(201, "{\"approved\":true}")
+}
+
+fn h_outbox_drain(_req: Request) -> Response {
+    if !durable_state.fence_lease(g_db, "shop-api-leader", g_lease_token, time.unix_ms()) {
+        return Response.json(409, "{\"error\":\"lease_lost\"}")
+    }
+    let rep = retry.drain_with_policy(g_db, g_bus, 8, g_policy, time.unix_ms())
+    var jb = JsonBuilder.new()
+    jb.begin_obj()
+    jb.kv_i64("delivered", rep.delivered)
+    jb.kv_i64("retried", rep.retried)
+    jb.kv_i64("dead_lettered", rep.dead_lettered)
+    jb.end_obj()
+    Response.json(200, jb.finish())
 }
 
 fn build_routes() -> Vec[RouteSpec] {
@@ -279,6 +330,8 @@ fn build_routes() -> Vec[RouteSpec] {
     routes.push(RouteSpec.new("GET", "/traces", h_traces, RouteMeta.new().with_permission("order:read").with_summary("OTLP JSON trace export")))
     routes.push(RouteSpec.new("POST", "/v1/traces", h_otlp_grpc, RouteMeta.new().with_permission("order:read").with_summary("OTLP/gRPC trace export")))
     routes.push(RouteSpec.new("POST", "/ai/propose", h_ai_propose, RouteMeta.new().with_permission("ai:propose").with_summary("fail-closed AI proposal")))
+    routes.push(RouteSpec.new("POST", "/ai/approve", h_ai_approve, RouteMeta.new().with_permission("ai:approve").with_summary("durable proposal approval")))
+    routes.push(RouteSpec.new("POST", "/outbox/drain", h_outbox_drain, RouteMeta.new().with_permission("order:write").with_summary("lease-fenced outbox retry drain")))
     routes
 }
 
@@ -287,8 +340,10 @@ fn g_routes_for_spec() -> Vec[RouteSpec] {
 }
 
 fn build_server() -> HttpServer {
+    assert guardrails.enforce_single_worker(1)
     var srv = HttpServer.new()
-    var router = Router.new(g_secret, "web", g_catalog, g_limiter, 65536)
+    srv.workers(1)
+    var router = Router.new(g_secret, "web", g_catalog, g_limiter, g_timeout.max_body_bytes)
     var routes = build_routes()
     var i: i64 = 0
     while i < routes.len() {
@@ -357,22 +412,44 @@ fn self_test() -> i64 {
     let otlp = http.request("POST", base + "/v1/traces", "", "", admin_hdrs)
     assert otlp.status() == 200 && str.contains(otlp.header("Content-Type"), grpc.GRPC_CONTENT_TYPE)
 
-    println("gmodu shop_api self-test passed: auth/RBAC/tenant/outbox/AI guard/metrics/OTLP/policy/cluster verified on port $port")
+    assert str.contains(http.get(base + "/health").header("X-Gmodu-Timeout-Budget"), "header=2000")
+    assert rt.body().contains("\"secret_ok\":true")
+    assert rt.body().contains("\"lease_token\":1")
+
+    let approve = http.request("POST", base + "/ai/approve", "{\"id\":\"p-2\",\"tool\":\"orders.cancel\",\"risk\":\"destructive\",\"target\":\"orders/1\"}", "application/json", admin_hdrs)
+    assert approve.status() == 201
+    let approved_ai = http.request("POST", base + "/ai/propose", "{\"id\":\"p-2\",\"tool\":\"orders.cancel\",\"risk\":\"destructive\"}", "application/json", admin_hdrs)
+    assert approved_ai.status() == 200 && approved_ai.json().get_str("verdict") == "allow"
+
+    let drain = http.request("POST", base + "/outbox/drain", "", "", hdrs)
+    assert drain.status() == 200 && drain.json().get_i64("delivered") == 0
+
+    println("gmodu shop_api self-test passed: auth/RBAC/tenant/outbox/AI guard/durable approvals/timeout/lease/metrics/OTLP verified on port $port")
     0
 }
 
 fn main() -> i64 {
+    if !guardrails.enforce_single_worker(1) { return 1 }
     var graph = build_graph()
     if !graph.validate() {
         eprintln(graph.report())
         return 1
     }
-    store_init()
-    var cmd = Cli.new("gmodu-shop", "0.3.1", "gmodu reference modular monolith")
+    var cmd = Cli.new("gmodu-shop", "0.4.0", "gmodu reference modular monolith")
     cmd.opt("port", "p", "8080", "Listen TCP port")
     cmd.flag("self-test", "t", "Run built-in HTTP self-test and exit")
     let _ = cmd.parse()
-    if cmd.has("self-test") { return self_test() }
+    if cmd.has("self-test") {
+        store_init("gmodu-selftest-key-9f3a7c2e8b14d605a1c7e3f902b84d6e")
+        return self_test()
+    }
+    let raw_secret = sys.env("GMODU_SECRET") ?? ""
+    let serr = secret_error(raw_secret, 32)
+    if str.len(serr) > 0 {
+        eprintln("gmodu: refusing to start (" + serr + "); set GMODU_SECRET to a >=32 char high-entropy value")
+        return 1
+    }
+    store_init(raw_secret)
     let port = cmd.get_i64("port", 8080)
     var srv = build_server()
     println("gmodu shop_api listening on 127.0.0.1:$port (modules: " + graph.order.join(",") + ")")

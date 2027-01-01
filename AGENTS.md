@@ -38,6 +38,9 @@
 | Redis 命令走有界 `pipeline`，响应帧经 `decode_frame` 校验 | 无上限缓冲或忽略错误帧 |
 | 新增 host 能力时同步收紧 `package.grace caps` 并跑 `audit --strict-ffi`（当前 `ffi: .Deny`） | 为图省事放宽 `caps` 或引入未审计 `extern` |
 | 哈希/校验和等有意环绕运算用 `.wrapping_*` 或位掩码，保证 `--checked-arith` 下无 trap | 依赖默认截断乘法或对 `INT64_MIN` 直接取负 |
+| 启动调用 `runtime.guardrails.enforce_single_worker(1)`；新增 `static mut` 槽位同步登记 `default_gmodu_slots` | 开启多 worker 或悄悄新增无登记全局状态 |
+| 跨实例状态（租约、审批）走 `data.durable_state` + SQLite，handler 不直接改内存 Dict | 用内存 Map 冒充“分布式锁”或持久化审批 |
+| 生产密钥经 `core.secret.validate_secret` 准入；不得保留默认弱口令 | 在源码写入默认密钥或接受短口令 |
 | `take` 转移含 RAII handle 的 struct（如 `ModuleGraph`） | 把 `Vec`/`StrVec`/`Dict` 容器按值嵌入多个 struct 并重复 drop |
 | 密钥从 `sys.env("GMODU_SECRET")` 读取 | 源码硬编码 `sk-` 类密钥（`gmodu harden` 阻断） |
 | 纯函数默认无 `with` 能力；I/O 显式声明 `with fs.Read` | 隐式依赖环境能力（编译报 `unhandled_effect`） |

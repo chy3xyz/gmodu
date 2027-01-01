@@ -42,6 +42,10 @@ routes.push(RouteSpec.new(
 
 `auth == optional` 在缺失或无效 token 时放行，有效 token 时仍执行 tenant/roles/permission 检查。
 
+## 5. 超时预算与并发约束
+
+`api.timeout.TimeoutBudget` 定义 `header_ms` / `read_ms` / `idle_ms` 与 `max_body_bytes`；`Router.new` 的 body 限额来自预算，响应头 `X-Gmodu-Timeout-Budget` 公开预算契约。生产应用必须在 `HttpServer` 构造时锁定 `workers(1)`，并由 `runtime.guardrails.enforce_single_worker` 在启动前强校验——Grace v0.5.3 尚无 race freedom 静态证明，`static mut` 路由/策略槽位仅允许受控单 worker。
+
 ## 4. OpenAPI
 
 `api.route.openapi_json(service, routes)` 导出 OpenAPI 3.0.3 路径与 `x-gmodu` 鉴权元数据（`auth`/`permission`/`roles`），使文档同时充当可审阅的鉴权目录。

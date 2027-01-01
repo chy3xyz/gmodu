@@ -15,6 +15,8 @@
 
 ## 2. 审批与审计
 
+- 内存态 `Guard.approvals` 适合单测；生产审批由 `data.durable_state` 落 SQLite `gmodu_approvals`（`grant_approval` / `approval_valid` / `revoke_approval`），跨进程与重启有效，并在 `h_ai_propose` 中作为唯一批准来源。
+- 租约互斥同样持久化在 SQLite `gmodu_leases`，以单调递增 fencing token 防止过期持有者误操作；`POST /ai/approve` 与 `POST /outbox/drain` 分别演示持久化审批与租约栅栏。
 - 审批以 `proposal_id -> expires_at(unix_sec)` 记录，过期自动失效，可 `revoke`。
 - `ai.audit.AuditLog` 为有界追加日志：满时拒绝写入并累加 `dropped`，不静默淘汰证据。
 - `audit.redact` 屏蔽 `Bearer <tok>`、`sk-<key>` 与 `password=<val>`，输出 JSONL 前默认脱敏。

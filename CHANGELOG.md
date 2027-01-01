@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.0 (2027-01-01)
+
+- **P0 生产门禁（swarm 三轨并行）**：
+  - `runtime.guardrails`：单 worker 强约束 `enforce_single_worker(1)`、受控静态槽位清单与启动报告；`shop_api` 显式 `srv.workers(1)`。
+  - `data.durable_state`：SQLite 持久化租约表 `gmodu_leases`（fencing token/过期接管/fence/release）与审批表 `gmodu_approvals`（grant/valid/revoke），含 `to_bytes`/`from_bytes` 重启持久化回归测试。
+  - `api.timeout` + `core.secret`：header/read/idle 分阶段超时预算与 body 限额、`X-Gmodu-Timeout-Budget` 响应头；默认开发口令/短/低熵密钥在启动时 fail-closed 拒绝。
+- **主线集成**：`shop_api` 由 SQLite 审批驱动 Guard，新增 `POST /ai/approve` 与 `POST /outbox/drain`（租约栅栏）；`gmodu ci` 接入 `$GRACE_BIN test --checked-arith` 扫描全部测试文件；`tools/ci_check.sh` 导出 `GRACE_BIN`。
+- 验收：15 个测试文件 77/77 用例在 `--checked-arith` 下通过，`doctor` 36 文件 / `harden` 53 文件 0 finding，audit 0 extern，弱口令与默认口令启动均 exit 1。
+
 ## 0.3.1 (2027-01-01)
 
 - 基于 Grace v0.5.3 生产加固补丁收紧 `package.grace`：`ffi: .Deny`、最小权限 `caps`/`test_caps`（含 `net.Tcp` 供 Redis 客户端）、`std` 依赖 `caps: []`/`ffi: .Deny`。

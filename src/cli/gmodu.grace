@@ -16,6 +16,7 @@ use std.cli.{Cli}
 use std.fs
 use std.sqlite.{Sqlite}
 use std.str
+use std.sys
 use std.time
 use core.module.{ModuleGraph, ModuleSpec}
 use core.eventbus.{EventBus, Event}
@@ -33,7 +34,7 @@ use ai.audit
 use ai.evalsuite
 use ai.policy_bundle
 
-const GMODU_VERSION: str = "0.3.1"
+const GMODU_VERSION: str = "0.4.0"
 
 fn owner_layer(path: str) -> str {
     if str.contains(path, "/core/") { return "core" }
@@ -349,6 +350,35 @@ fn policy_check(path: str) -> i64 with fs.Read {
     0
 }
 
+fn run_grace_tests() -> i64 with fs.Read {
+    let raw = sys.env("GRACE_BIN") ?? sys.env("GRACE_TEST_BIN") ?? "./build/grace"
+    let gbin = fs.abs_path(raw)
+    let files = fs.walk_dir("tests")
+    var total: i64 = 0
+    var failed: i64 = 0
+    var i: i64 = 0
+    while i < files.len() {
+        let f = files.get(i)
+        if str.ends_with(f, ".grace") {
+            var argv = StrVec.new()
+            argv.push(gbin)
+            argv.push("test")
+            argv.push("--checked-arith")
+            argv.push(f)
+            let rc = sys.exec_capture(argv)
+            total += 1
+            if rc != 0 {
+                failed += 1
+                println("FAIL " + f + ": " + sys.last_stderr())
+            }
+        }
+        i += 1
+    }
+    println("gmodu ci tests: " + str.from_i64(total) + " files, " + str.from_i64(failed) + " failed")
+    if total == 0 || failed > 0 { return 1 }
+    0
+}
+
 fn main() -> i64 with fs.Read + fs.Write {
     var cmd = Cli.new("gmodu", GMODU_VERSION, "Grace modular monolith & fail-closed AI framework")
     cmd.opt("name", "n", "app", "Application name for scaffold")
@@ -370,7 +400,8 @@ fn main() -> i64 with fs.Read + fs.Write {
         let d = doctor(target)
         let h = harden(target)
         let s = selftest()
-        if d != 0 || h != 0 || s != 0 { return 1 }
+        let t = run_grace_tests()
+        if d != 0 || h != 0 || s != 0 || t != 0 { return 1 }
         println("gmodu ci: PASS")
         return 0
     }
