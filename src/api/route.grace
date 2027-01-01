@@ -66,6 +66,11 @@ impl RouteMeta {
         self.summary = text
         self
     }
+
+    pub fn with_request_body(take self, take schema_json: str) -> RouteMeta {
+        self.request_body = schema_json
+        self
+    }
 }
 
 pub struct RouteSpec {
@@ -211,6 +216,18 @@ pub fn openapi_json(service: str, routes: Vec[RouteSpec]) -> str {
         jb.begin_obj()
         jb.kv_str("operationId", r.method + "_" + r.path)
         if str.len(r.meta.summary) > 0 { jb.kv_str("summary", r.meta.summary) }
+        if str.len(r.meta.request_body) > 0 {
+            jb.key("requestBody")
+            jb.begin_obj()
+            jb.key("content")
+            jb.begin_obj()
+            jb.key("application/json")
+            jb.begin_obj()
+            jb.kv_raw("schema", r.meta.request_body)
+            jb.end_obj()
+            jb.end_obj()
+            jb.end_obj()
+        }
         jb.key("x-gmodu")
         jb.begin_obj()
         jb.kv_str("auth", r.meta.auth)

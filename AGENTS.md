@@ -30,7 +30,9 @@
 | 所有 `RouteSpec` 走 `Router.validate()` 预检后再 `install` | 绕过路由器直接 `HttpServer.get` 注册需鉴权路由 |
 | 敏感写操作经 `ai.Guard` + 过期审批 + `AuditLog` | 在 handler 内自行 `if role == "admin"` 放行而不走 RBAC 目录 |
 | SQL 值用 `data.migrate.sql_quote` 或参数化绑定 | 字符串拼接外部输入构造 SQL（`gmodu harden` 阻断） |
-| 邮箱/日志/审计写满时返回失败并计数 | 静默丢弃事件或允许无界队列增长 |
+| 邮箱/日志/审计/HotBus/指标写满时返回失败并计数 | 静默丢弃事件或允许无界队列增长 |
+| 同 key 并发任务走 `Singleflight.begin/finish`；Outbox 重试走 `data.retry.drain_with_policy` | 重复计算在途请求或无限重试造成热点放大 |
+| 指标与 span 分别走 `api.metrics.Registry` 与 `api.tracing.TraceLog` | 在 handler 内手写无界全局日志数组 |
 | `take` 转移含 RAII handle 的 struct（如 `ModuleGraph`） | 把 `Vec`/`StrVec`/`Dict` 容器按值嵌入多个 struct 并重复 drop |
 | 密钥从 `sys.env("GMODU_SECRET")` 读取 | 源码硬编码 `sk-` 类密钥（`gmodu harden` 阻断） |
 | 纯函数默认无 `with` 能力；I/O 显式声明 `with fs.Read` | 隐式依赖环境能力（编译报 `unhandled_effect`） |

@@ -5,6 +5,8 @@
 //!   gmodu harden <dir>   scan for dynamic SQL concatenation / hardcoded keys
 //!   gmodu ci <dir>       run doctor + harden + built-in invariants
 //!   gmodu check          print the framework's own preflight contract
+//!   gmodu scaffold <sql> [--name app] [--out dir]
+//!                        generate layered module skeleton from CREATE TABLE SQL
 //!   gmodu selftest       run all built-in core invariants
 //!   gmodu help           show usage
 
@@ -23,11 +25,12 @@ use data.migrate
 use data.outbox
 use data.cache.{ShardedCache}
 use runtime.worker.{WorkerMailbox}
+use cli.scaffold.{ScaffoldPlan, parse_tables, render_module, render_agents_md}
 use ai.guard
 use ai.audit
 use ai.evalsuite
 
-const GMODU_VERSION: str = "0.1.0"
+const GMODU_VERSION: str = "0.2.0"
 
 fn owner_layer(path: str) -> str {
     if str.contains(path, "/core/") { return "core" }
@@ -266,8 +269,51 @@ fn selftest() -> i64 {
     0
 }
 
-fn main() -> i64 with fs.Read {
+fn scaffold_from_sql(sql_path: str, app_name: str, out_dir: str) -> i64 with fs.Read + fs.Write {
+    let sql = fs.read_text(sql_path)
+    let tables1 = parse_tables(sql)
+    if tables1.len() == 0 {
+        eprintln("gmodu scaffold: no CREATE TABLE statements found in " + sql_path)
+        return 1
+    }
+    let tables2 = parse_tables(sql)
+    var b1 = StringBuilder.with_capacity(str.len(app_name))
+    b1.push_str(app_name)
+    var b2 = StringBuilder.with_capacity(str.len(app_name))
+    b2.push_str(app_name)
+    var plan1 = ScaffoldPlan.new(b1.finish(), tables1)
+    var plan2 = ScaffoldPlan.new(b2.finish(), tables2)
+    let module_text = render_module(take plan1)
+    let agents_text = render_agents_md(take plan2)
+    if str.len(out_dir) > 0 {
+        if !fs.mkdir_all(out_dir) {
+            eprintln("gmodu scaffold: cannot create " + out_dir)
+            return 1
+        }
+        let src_dir = fs.path_join(out_dir, "src")
+        if !fs.mkdir_all(src_dir) {
+            eprintln("gmodu scaffold: cannot create " + src_dir)
+            return 1
+        }
+        let mpath = fs.path_join(src_dir, "modules.grace")
+        let apath = fs.path_join(out_dir, "AGENTS.md")
+        if !fs.write_text(mpath, module_text) || !fs.write_text(apath, agents_text) {
+            eprintln("gmodu scaffold: write failed")
+            return 1
+        }
+        println("gmodu scaffold: wrote " + mpath + " and " + apath)
+    } else {
+        print(module_text)
+        print("\n--- AGENTS.md ---\n")
+        print(agents_text)
+    }
+    0
+}
+
+fn main() -> i64 with fs.Read + fs.Write {
     var cmd = Cli.new("gmodu", GMODU_VERSION, "Grace modular monolith & fail-closed AI framework")
+    cmd.opt("name", "n", "app", "Application name for scaffold")
+    cmd.opt("out", "o", "", "Output directory (default: print to stdout)")
     let _ = cmd.parse()
     if cmd.wants_help() {
         print(cmd.help_text())
@@ -292,7 +338,16 @@ fn main() -> i64 with fs.Read {
     if str.eq(sub, "check") {
         println("gmodu check: layer architecture = core <- {api,data,runtime} <- ai <- cli")
         println("gmodu check: pre-serve gates = module graph + route catalog + capability firewall")
+        println("gmodu check: P1/P2 = singleflight + outbox retry/DLQ + supervisor/HotBus/pool + metrics/OTLP + scaffold")
         return 0
+    }
+    if str.eq(sub, "scaffold") {
+        let sql_path = if cmd.pos_count() > 1 { cmd.pos(1) } else { "" }
+        if str.len(sql_path) == 0 {
+            eprintln("usage: gmodu scaffold <schema.sql> [--name app] [--out dir]")
+            return 1
+        }
+        return scaffold_from_sql(sql_path, cmd.get("name"), cmd.get("out"))
     }
     if str.eq(sub, "selftest") { return selftest() }
     println("unknown subcommand '" + sub + "'; try 'gmodu --help'")

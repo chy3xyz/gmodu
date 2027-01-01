@@ -30,3 +30,7 @@ TraceLog 每行是一个 JSON 对象：
 - `evalsuite.replay_trace(jsonl, mode, allow_tools, now_sec)` 在指定模式下回放并返回 `EvalReport`（`passed`/`failed`/失败明细）。
 - `evalsuite.policy_diff(jsonl, from_mode, to_mode, allow_tools, now_sec)` 对比两种策略，统计 `changed` 与 `escalated`（`.shadow` 放行/影子 → `.enforce` 拒绝）。
 - 所有评估为纯函数，给定 `now_sec` 完全确定，可放进 CI 作为上线门禁。
+
+## 4. 观测联动
+
+`api.tracing.TraceLog` 为有界 span 日志，可按 `begin` / `finish` 记录 Guard 决策与审批链路并导出 OTLP JSON；`api.metrics.Registry` 可累计 `ai_denied` / `ai_shadow_would_execute` 计数并输出 Prometheus `/metrics`。两者均为有界结构，满时拒绝并计数。

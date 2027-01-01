@@ -2,8 +2,9 @@
 //
 // Demonstrates the full zmodu-equivalent core loop in Grace:
 //   ModuleGraph preflight -> declarative RouteSpec table -> JWT/RBAC/tenant gate
-//   -> SQLite + transactional Outbox -> bounded EventBus/Worker
-//   -> Fail-Closed AI Guard + redacted AuditLog + deterministic EvalSuite.
+//   -> SQLite + transactional Outbox -> bounded EventBus/Worker/Swarm
+//   -> Fail-Closed AI Guard + redacted AuditLog + deterministic EvalSuite
+//   -> Prometheus metrics + OTLP trace export + Singleflight/Outbox retry.
 //
 //   grace run examples/shop_api.grace -- --self-test
 //   grace run examples/shop_api.grace -- --port 8080
@@ -23,9 +24,16 @@ use api.router.{Router}
 use api.jwt
 use api.rbac.{RbacCatalog}
 use api.middleware.{RateLimiter}
+use api.metrics
+use api.tracing
 use data.migrate
 use data.outbox
+use data.singleflight
+use data.retry
 use runtime.worker.{WorkerMailbox}
+use runtime.supervisor
+use runtime.hotbus
+use runtime.pool
 use ai.guard
 use ai.audit
 use ai.evalsuite
@@ -39,6 +47,13 @@ static mut g_guard: guard.Guard = 0
 static mut g_audit: audit.AuditLog = 0
 static mut g_secret: str = ""
 static mut g_events: StrVec = 0
+static mut g_registry: metrics.Registry = 0
+static mut g_traces: tracing.TraceLog = 0
+static mut g_sf: singleflight.Singleflight = 0
+static mut g_policy: retry.RetryPolicy = 0
+static mut g_sup: supervisor.Supervisor = 0
+static mut g_hot: hotbus.HotBus = 0
+static mut g_pool: pool.WorkerPool = 0
 
 fn on_order_created(ev: Event) {
     g_events.push(ev.key + ":" + ev.payload)
@@ -74,10 +89,41 @@ fn store_init() {
     g_guard.allow_tool("orders.cancel")
     g_audit = audit.AuditLog.new(128)
     g_events = StrVec.new()
+    g_registry = metrics.Registry.new(32)
+    g_traces = tracing.TraceLog.new(64)
+    g_sf = singleflight.Singleflight.new(32)
+    g_policy = retry.RetryPolicy.new(3, 100, 1000)
+    g_sup = supervisor.Supervisor.new(supervisor.POLICY_ONE_FOR_ONE, 3)
+    g_sup.add("orders")
+    g_sup.add("billing")
+    g_sup.add("ai-agent")
+    g_hot = hotbus.HotBus.new(32)
+    g_pool = pool.WorkerPool.new(2, 32)
 }
 
 fn h_health(_req: Request) -> Response {
+    let _ = g_registry.inc("gmodu_health_checks_total")
     Response.json("{\"status\":\"ok\",\"service\":\"gmodu-shop\"}")
+}
+
+fn h_metrics(_req: Request) -> Response {
+    Response.text(200, g_registry.render())
+}
+
+fn h_traces(_req: Request) -> Response {
+    Response.json(200, g_traces.otlp_json())
+}
+
+fn h_runtime(_req: Request) -> Response {
+    var jb = JsonBuilder.new()
+    jb.begin_obj()
+    jb.kv_raw("supervisor", g_sup.stats_json())
+    jb.kv_raw("hotbus", g_hot.stats_json())
+    jb.kv_raw("pool", g_pool.stats_json())
+    jb.kv_raw("singleflight", g_sf.stats_json())
+    jb.kv_i64("retry_backoff_ms", retry.backoff_ms(g_policy, 1))
+    jb.end_obj()
+    Response.json(200, jb.finish())
 }
 
 fn h_openapi(_req: Request) -> Response {
@@ -120,8 +166,18 @@ fn h_create_order(req: Request) -> Response {
         return Response.json(500, "{\"error\":\"outbox enqueue\"}")
     }
     if !g_db.commit() { return Response.json(500, "{\"error\":\"commit\"}") }
-    let delivered = outbox.drain_to_bus(g_db, g_bus, 8)
-    let _ = g_worker.send("order:" + str.from_i64(id))
+    let okey = "outbox:" + str.from_i64(id)
+    let flight = g_sf.begin(okey)
+    var delivered: i64 = 0
+    if flight.owner {
+        delivered = outbox.drain_to_bus(g_db, g_bus, 8)
+        g_sf.finish(okey, str.from_i64(delivered), "")
+    } else {
+        delivered = str.parse_i64_or(flight.value, 0)
+    }
+    let _ = g_pool.submit("order:" + str.from_i64(id))
+    let _ = g_hot.publish("order:" + str.from_i64(id))
+    let _ = g_registry.counter("gmodu_orders_created_total", "orders created", 1)
     var jb = JsonBuilder.new()
     jb.begin_obj()
     jb.kv_i64("id", id)
@@ -154,8 +210,10 @@ fn h_ai_propose(req: Request) -> Response {
     let pid = doc.get_str("id")
     let tool = doc.get_str("tool")
     let risk = doc.get_str("risk")
+    let span = tracing.TraceLog.begin("trace-" + pid, "span-" + pid, "ai.propose", time.unix_ms())
     let d = g_guard.evaluate_str(pid, tool, risk, "orders", "{}", time.unix_sec())
     let _ = g_audit.append(audit.AuditEntry.new(time.unix_sec(), "agent", tool, d.verdict, pid))
+    let _ = g_traces.finish(span, time.unix_ms(), tracing.STATUS_OK)
     var jb = JsonBuilder.new()
     jb.begin_obj()
     jb.kv_str("verdict", d.verdict)
@@ -171,9 +229,12 @@ fn build_routes() -> Vec[RouteSpec] {
     var routes = Vec[RouteSpec].new()
     routes.push(RouteSpec.new("GET", "/health", h_health, RouteMeta.new().public().with_summary("health probe")))
     routes.push(RouteSpec.new("GET", "/openapi.json", h_openapi, RouteMeta.new().public().with_summary("OpenAPI catalog")))
+    routes.push(RouteSpec.new("GET", "/metrics", h_metrics, RouteMeta.new().public().with_summary("Prometheus metrics")))
     routes.push(RouteSpec.new("POST", "/auth/login", h_login, RouteMeta.new().public().with_summary("issue HS256 JWT")))
     routes.push(RouteSpec.new("GET", "/orders/:id", h_get_order, RouteMeta.new().with_permission("order:read").with_summary("read order")))
-    routes.push(RouteSpec.new("POST", "/orders", h_create_order, RouteMeta.new().with_permission("order:write").with_summary("create order + outbox")))
+    routes.push(RouteSpec.new("POST", "/orders", h_create_order, RouteMeta.new().with_permission("order:write").with_summary("create order + outbox").with_request_body("{\"type\":\"object\",\"required\":[\"title\"]}")))
+    routes.push(RouteSpec.new("GET", "/runtime", h_runtime, RouteMeta.new().with_permission("order:read").with_summary("swarm runtime stats")))
+    routes.push(RouteSpec.new("GET", "/traces", h_traces, RouteMeta.new().with_permission("order:read").with_summary("OTLP trace export")))
     routes.push(RouteSpec.new("POST", "/ai/propose", h_ai_propose, RouteMeta.new().with_permission("ai:propose").with_summary("fail-closed AI proposal")))
     routes
 }
@@ -240,7 +301,16 @@ fn self_test() -> i64 {
     assert ai.status() == 202
     assert ai.json().get_str("code") == "ai_shadow_would_execute"
 
-    println("gmodu shop_api self-test passed: auth/RBAC/tenant/outbox/AI guard verified on port $port")
+    let openapi = http.get(base + "/openapi.json")
+    assert openapi.status() == 200 && openapi.body().contains("requestBody")
+    let m = http.get(base + "/metrics")
+    assert m.status() == 200 && m.body().contains("gmodu_orders_created_total 1")
+    let rt = http.request("GET", base + "/runtime", "", "", hdrs)
+    assert rt.status() == 200 && rt.body().contains("one_for_one")
+    let tr = http.request("GET", base + "/traces", "", "", admin_hdrs)
+    assert tr.status() == 200 && tr.body().contains("resourceSpans")
+
+    println("gmodu shop_api self-test passed: auth/RBAC/tenant/outbox/AI guard/metrics/OTLP verified on port $port")
     0
 }
 
@@ -251,7 +321,7 @@ fn main() -> i64 {
         return 1
     }
     store_init()
-    var cmd = Cli.new("gmodu-shop", "0.1.0", "gmodu reference modular monolith")
+    var cmd = Cli.new("gmodu-shop", "0.2.0", "gmodu reference modular monolith")
     cmd.opt("port", "p", "8080", "Listen TCP port")
     cmd.flag("self-test", "t", "Run built-in HTTP self-test and exit")
     let _ = cmd.parse()

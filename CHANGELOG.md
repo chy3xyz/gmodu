@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.0 (2027-01-01)
+
+- **swarm P1 — data 韧性**：`data.singleflight`（同 key 在途去重 + 有界结果缓存）、`data.retry`（指数退避上限 + `drain_with_policy` + `gmodu_dead_letter` 死信表）。
+- **swarm P1 — runtime**：`runtime.supervisor`（`one_for_one` / `one_for_all` / `rest_for_one` + 重启预算）、`runtime.hotbus`（有界扇出）、`runtime.pool`（独占状态 WorkerPool + 有界队列）。
+- **swarm P2 — 可观测性与脚手架**：`api.metrics.Registry`（Prometheus 文本 exposition）、`api.tracing.TraceLog`（有界 span + OTLP JSON 导出）、`gmodu scaffold <schema.sql> --name ... [--out dir]`。
+- **api**：`RouteMeta.with_request_body` 与 OpenAPI `requestBody` schema 导出。
+- **examples / CLI**：`shop_api` 集成 `/metrics`、`/traces`、`/runtime` 与 Singleflight/Outbox retry/HotBus/Pool；`gmodu check` 与帮助文本更新到 0.2.0。
+- **tests**：新增 3 个测试文件，共 36/36 用例通过；`gmodu doctor` 25 文件、`harden` 35 文件均 0 finding。
+
 ## 0.1.0 (2027-01-01)
 
 - **core**: `ModuleGraph`（缺依赖/自依赖/重名/环路径/允许依赖/internal 边界/拓扑序）、`Application.from_graph` 预检门禁、RFC 7807 `Problem`、有界 `EventBus` 与日志回放。

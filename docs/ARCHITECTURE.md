@@ -24,10 +24,10 @@ core  <-  { api, data, runtime }  <-  ai  <-  cli / examples
 | 机制 | zmodu (Zig 0.17.1) | gmodu (Grace v0.5.3) |
 |---|---|---|
 | 路由表展开 | `pub const routes` + `inline for` 编译期展开 | `Vec[RouteSpec]` 显式表 + `Router.validate()` / `gmodu check` 接流量前强校验 |
-| 代码生成 | `zmodu scaffold` 生成模块与 Agent 规格 | 未实现；上游 Grace 无 `@ast_macro`，需外部生成器 |
+| 代码生成 | `zmodu scaffold` 生成模块与 Agent 规格 | `gmodu scaffold <schema.sql> --name ... [--out dir]` 纯字符串模板生成器（不写任意 AST；上游 Grace 无 `@ast_macro`） |
 | 身份传递 | `ctx.user_data` / `ctx.getAttr("tenant_id")` | router 层验签后直接执行 auth/RBAC/tenant 门禁，不向 handler 注入客户端可伪造的身份头 |
-| Worker | Actor + `error.Full` + 监督树 + HotBus | 有界 `WorkerMailbox`（满返回 `false`）+ 重启预算，单 worker 独占状态 |
-| 数据层 | SQLx 驱动（SQLite/Postgres/MySQL）+ ORM + Outbox | 纯 Grace `std.sqlite`/`std.postgres` + 版本化迁移 + 事务性 Outbox；无 ORM/MySQL/Redis |
+| Worker | Actor + `error.Full` + 监督树 + HotBus | `WorkerMailbox` + `Supervisor`（三种策略）+ `HotBus` + `WorkerPool`，满时返回 `false` |
+| 数据层 | SQLx 驱动（SQLite/Postgres/MySQL）+ ORM + Outbox | 纯 Grace `std.sqlite`/`std.postgres` + 版本化迁移 + 事务性 Outbox + 重试/死信 + Singleflight；无 ORM/MySQL/Redis |
 | FFI 沙箱 | 可选 sandbox | Grace 两级 FFI + `std.wasm_sandbox` SFI + Landlock/Seatbelt（由 std 提供） |
 
 ## 4. Grace 所有权与 RAII 约束
@@ -41,5 +41,5 @@ Grace 的 `Vec`/`StrVec`/`Dict`/`Sqlite` 等是 RAII handle。把含这些字段
 ## 5. 路线图
 
 - **P0（已交付）**：模块图、路由门禁、JWT/RBAC/多租户、SQLite+Outbox、有界邮箱、Fail-Closed AI Guard + EvalSuite + CLI 门禁 + 参考应用。
-- **P1**：Singleflight、Outbox 重试调度器、监督树与多 worker 状态独占模型、OpenAPI 请求体 JSON Schema。
-- **P2**：`scaffold` 外部生成器、Prometheus/OTLP、gRPC/Redis 适配、策略包签名。
+- **P1（已交付）**：Singleflight、Outbox 指数退避重试与死信、监督树（`one_for_one`/`one_for_all`/`rest_for_one`）、HotBus、WorkerPool、OpenAPI 请求体 JSON Schema。
+- **P2（部分交付）**：`scaffold` SQL 骨架生成器、Prometheus 文本指标与 OTLP JSON span 导出；剩余 gRPC/Redis 适配、OTLP gRPC exporter、策略包签名。
