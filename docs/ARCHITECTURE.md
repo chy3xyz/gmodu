@@ -47,4 +47,5 @@ Grace 的 `Vec`/`StrVec`/`Dict`/`Sqlite` 等是 RAII handle。把含这些字段
 - **P1（已交付）**：Singleflight、Outbox 指数退避重试与死信、监督树（`one_for_one`/`one_for_all`/`rest_for_one`）、HotBus、WorkerPool、OpenAPI 请求体 JSON Schema。
 - **P2（已交付）**：`scaffold` SQL 骨架生成器、Prometheus 文本指标、OTLP JSON + gRPC/Protobuf wire 编码、`data.redis` RESP2 客户端、`ClusterView` + 租约分布式锁、Ed25519 策略包签名与 CLI 验签、OpenAPI JSON Schema 构造器。
 - **P3-a（已交付，0.5.0）**：`runtime.raft` 确定性复制/成员变更状态机、`ai.keyring` kid 版本化密钥轮换与撤销、`api.extract` + `api.validator` 声明式提取与 DTO 校验、`data.check_sql` + `gmodu check-sql` 离线 SQL 门禁、`gmodu scaffold-full` 可编译分层代码生成。
-- **P3-b（剩余）**：Raft 网络传输与持久化快照、完整 HTTP/2 gRPC 服务端传输、OTLP gRPC exporter 网络层、KMS/HSM 外部密钥后端、真正多 worker 状态独占/无锁模型（需 Grace 静态 race freedom 支撑）；另有 ORM/MySQL、完整 EntitySpec/Agent 规格生成与慢连接物理超时内核接入。
+- **P3-b（已交付，0.6.0）**：`runtime.raft_store` SQLite 日志/元数据持久化与快照压缩、`data.scope_sql` 无撞号 `$N` 重编号、`cli.entity_spec` 只读租户 EntitySpec 与 fail-closed Agent 绑定、`api.otlp_client` HTTP/2+gRPC 上报客户端（含 fail_open）、`data.repository` 租户作用域参数化 CRUD。
+- **P3-c（剩余）**：Raft 网络传输与多节点快照同步、完整 HTTP/2 gRPC 服务端传输、KMS/HSM 外部密钥后端、真正多 worker 状态独占/无锁模型（需 Grace 静态 race freedom 支撑）；另有 MySQL 驱动、慢连接物理超时内核接入与 OTLP 采样策略。

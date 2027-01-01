@@ -43,6 +43,9 @@
 | 生产密钥经 `core.secret.validate_secret` 准入，轮换走 `ai.keyring` + `api.router.set_signing_secret`；不得保留默认弱口令 | 在源码写入默认密钥或只改局部副本导致验签密钥不同步 |
 | 请求参数使用 `api.extract` 与 `api.validator` 声明式校验，失败返回 422 RFC7807 | handler 内手写零散判空或信任未校验 JSON |
 | SQL 占位符与注入风险由 `gmodu check-sql` 纳入 CI，负向样本置于 `tests/` | 用字符串拼接构造 WHERE 条件或跳过占位符核对 |
+| 多段 SQL 组合走 `data.scope_sql.render_scoped` 自动重编号 `$N`，避免参数撞号 | 手工拼接 `scope` 导致 `$1` 覆盖业务参数或绑定进租户条件 |
+| 多租户读写走 `data.repository.find_tenant/update_tenant/delete_tenant` | 只按 `id` 查询/更新而未带租户条件 |
+| 生成 Agent 数据绑定走 `gmodu entity-spec`，敏感列不得进入可读视图 | 把 `password_hash`/`token` 等列暴露给模型或 Agent 工具 |
 | `take` 转移含 RAII handle 的 struct（如 `ModuleGraph`） | 把 `Vec`/`StrVec`/`Dict` 容器按值嵌入多个 struct 并重复 drop |
 | 密钥从 `sys.env("GMODU_SECRET")` 读取 | 源码硬编码 `sk-` 类密钥（`gmodu harden` 阻断） |
 | 纯函数默认无 `with` 能力；I/O 显式声明 `with fs.Read` | 隐式依赖环境能力（编译报 `unhandled_effect`） |

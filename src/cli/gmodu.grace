@@ -10,6 +10,7 @@
 //!   gmodu policy <bundle.json | demo>
 //!                        verify an Ed25519 signed policy bundle or run demo
 //!   gmodu check-sql <dir> static SQL placeholder/injection check
+//!   gmodu entity-spec <sql> emit read-only tenant-scoped EntitySpec & agent binding
 //!   gmodu scaffold-full <sql> [--name app] [--out dir]
 //!                        generate compilable layered Grace modules
 //!   gmodu selftest       run all built-in core invariants
@@ -33,13 +34,14 @@ use data.cache.{ShardedCache}
 use runtime.worker.{WorkerMailbox}
 use cli.scaffold.{ScaffoldPlan, parse_tables, render_module, render_agents_md}
 use cli.scaffold_full.{FullPlan, parse_schema, render_model, render_repository, render_api, render_package}
+use cli.entity_spec
 use data.check_sql
 use ai.guard
 use ai.audit
 use ai.evalsuite
 use ai.policy_bundle
 
-const GMODU_VERSION: str = "0.5.0"
+const GMODU_VERSION: str = "0.6.0"
 
 fn owner_layer(path: str) -> str {
     if str.contains(path, "/core/") { return "core" }
@@ -432,6 +434,32 @@ fn scaffold_full_from_sql(sql_path: str, app_name: str, out_dir: str) -> i64 wit
     0
 }
 
+fn entity_spec_cmd(sql_path: str) -> i64 with fs.Read {
+    let sql = fs.read_text(sql_path)
+    let tables = parse_schema(sql)
+    if tables.len() == 0 {
+        eprintln("gmodu entity-spec: no CREATE TABLE statements found in " + sql_path)
+        return 1
+    }
+    var out = StrVec.new()
+    var i: i64 = 0
+    while i < tables.len() {
+        let t = tables[i]
+        var cols = StrVec.new()
+        var j: i64 = 0
+        while j < t.cols.len() {
+            cols.push(t.cols.get(j))
+            j += 1
+        }
+        let spec = entity_spec.build_entity_spec(t.name, cols)
+        out.push(entity_spec.spec_json(spec))
+        out.push(entity_spec.agent_binding_json(spec))
+        i += 1
+    }
+    println(out.join("\n"))
+    0
+}
+
 fn run_grace_tests() -> i64 with fs.Read {
     let raw = sys.env("GRACE_BIN") ?? sys.env("GRACE_TEST_BIN") ?? "./build/grace"
     let gbin = fs.abs_path(raw)
@@ -517,6 +545,14 @@ fn main() -> i64 with fs.Read + fs.Write {
             return 1
         }
         return scaffold_full_from_sql(sql_path, cmd.get("name"), cmd.get("out"))
+    }
+    if str.eq(sub, "entity-spec") {
+        let sql_path = if cmd.pos_count() > 1 { cmd.pos(1) } else { "" }
+        if str.len(sql_path) == 0 {
+            eprintln("usage: gmodu entity-spec <schema.sql>")
+            return 1
+        }
+        return entity_spec_cmd(sql_path)
     }
     if str.eq(sub, "selftest") { return selftest() }
     println("unknown subcommand '" + sub + "'; try 'gmodu --help'")

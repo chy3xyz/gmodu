@@ -27,6 +27,9 @@ $GRACE_BIN run src/cli/gmodu.grace -- scaffold-full schema.sql --name shop --out
 # 离线 SQL 占位符与注入风险检查
 $GRACE_BIN run src/cli/gmodu.grace -- check-sql .
 
+# 从 SQL 生成只读、租户隔离的 EntitySpec 与 fail-closed Agent 绑定
+$GRACE_BIN run src/cli/gmodu.grace -- entity-spec schema.sql
+
 # 签发/校验 Ed25519 策略包（防篡改）
 $GRACE_BIN run src/cli/gmodu.grace -- policy demo
 $GRACE_BIN run src/cli/gmodu.grace -- policy check bundle.json
@@ -69,6 +72,14 @@ core  <-  { api, data, runtime }  <-  ai  <-  cli / examples
 | gRPC / OTLP wire 编码 | `api.grpc` + `api.otlp_export`（帧/Varint/Protobuf/`grpc-status` trailer） | wire 层已实现（未接完整 HTTP/2 服务端传输） |
 | ClusterView / 分布式锁 / 策略包 | `runtime.cluster` + `runtime.dlock` + `ai.policy_bundle` | 读侧路由 + Quorum + fencing token + Ed25519 策略验签 |
 | Raft 复制 / OTLP gRPC 服务端 / 策略审批持久化 | — | 未实现（见 `docs/ARCHITECTURE.md`） |
+
+## 0.6.0 新增能力
+
+- **Raft 持久化与快照**：`runtime.raft_store` 将 term/投票/commit/日志/快照写入 SQLite（`gmodu_raft_log`/`gmodu_raft_meta`/`gmodu_raft_snapshot`），支持 `to_bytes`/`from_bytes` 重启恢复与日志压缩；`shop_api` 订单事件同时落持久化日志。
+- **租户作用域 SQL**：`data.scope_sql.render_scoped` 将 scope 的 `$N` 自动重编号到 `head_args` 之后，避免参数撞号把值绑进租户条件；`tenant_scope` 做标识符白名单校验。
+- **FDE EntitySpec / Agent 绑定**：`gmodu entity-spec <schema.sql>` 输出只读、租户隔离的 `EntitySpec`（自动排除 `password`/`secret`/`token`/`hash` 等敏感列）与 fail-closed `shadow` Agent 绑定。
+- **OTLP/gRPC 上报客户端**：`api.otlp_client` 走 `std.h2` HTTP/2 + gRPC 帧，支持 TLS/h2c 与 `fail_open`（上报失败不影响主请求；由独立 exporter 进程调用以避开 handler 的 `with net.Tcp` 能力行）。
+- **租户作用域仓储**：`data.repository` 提供标识符白名单 + `sql_quote` 参数化的 `insert`/`find_tenant`/`update_tenant`/`delete_tenant`。
 
 ## 0.5.0 新增能力
 

@@ -42,6 +42,8 @@ use api.extract
 use api.validator
 use data.migrate
 use data.durable_state
+use data.repository
+use data.scope_sql
 use data.outbox
 use data.singleflight
 use data.retry
@@ -52,6 +54,8 @@ use runtime.pool
 use runtime.cluster
 use runtime.guardrails
 use runtime.raft
+use runtime.raft_store
+use cli.entity_spec
 use ai.guard
 use ai.keyring
 use ai.policy_bundle
@@ -80,6 +84,8 @@ static mut g_lease_token: i64 = 0
 static mut g_secret_ok: bool = false
 static mut g_keyring: keyring.KeyRing = 0
 static mut g_raft: raft.RaftNode = 0
+static mut g_entity_spec: str = ""
+static mut g_otlp_host: str = ""
 static mut g_policy_ok: bool = false
 static mut g_policy_mode: str = ""
 
@@ -103,12 +109,19 @@ fn store_init(take secret_key: str) {
     g_secret_ok = true
     g_keyring = keyring.KeyRing.new()
     assert g_keyring.add("k1", secret_key, true, 0, 4102444800)
-    g_raft = raft.RaftNode.new("node-local", StrVec.new())
-    assert g_raft.start_election()
     g_db = Sqlite.open_memory()
     assert migrate.apply(g_db, 1, "orders_init",
         "CREATE TABLE orders(id INTEGER PRIMARY KEY AUTOINCREMENT, tenant TEXT NOT NULL, title TEXT NOT NULL)")
     assert durable_state.ensure_tables(g_db)
+    assert raft_store.ensure_raft_tables(g_db)
+    g_raft = raft_store.restore_node(g_db, "node-local")
+    if g_raft.term <= 0 { assert g_raft.start_election() }
+    var order_cols = StrVec.new()
+    order_cols.push("id")
+    order_cols.push("tenant")
+    order_cols.push("title")
+    g_entity_spec = entity_spec.spec_json(entity_spec.build_entity_spec("orders", order_cols))
+    g_otlp_host = sys.env("GMODU_OTLP_HOST") ?? ""
     g_lease_token = durable_state.acquire_lease(g_db, "shop-api-leader", "shop-api", 60000, time.unix_ms())
     assert g_lease_token > 0
     g_timeout = timeout.TimeoutBudget.new(2000, 5000, 10000, 65536)
@@ -185,7 +198,10 @@ fn h_runtime(_req: Request) -> Response {
     jb.kv_raw("durable", durable_state.stats_json(g_db))
     jb.kv_raw("cluster", g_cluster.stats_json())
     jb.kv_raw("raft", g_raft.stats_json())
+    jb.kv_raw("raft_store", raft_store.stats_json(g_db))
     jb.kv_raw("keyring", g_keyring.stats_json())
+    jb.kv_str("otlp_host", g_otlp_host)
+    jb.kv_raw("entity_spec", g_entity_spec)
     jb.kv_raw("supervisor", g_sup.stats_json())
     jb.kv_raw("hotbus", g_hot.stats_json())
     jb.kv_raw("pool", g_pool.stats_json())
@@ -259,8 +275,12 @@ fn h_create_order(req: Request) -> Response {
     let _ = g_pool.submit("order:" + str.from_i64(id))
     let _ = g_hot.publish("order:" + str.from_i64(id))
     let _ = g_registry.counter("gmodu_orders_created_total", "orders created", 1)
-    if g_raft.append_entry(g_raft.term, "order:" + str.from_i64(id)) {
+    let raft_cmd = "order:" + str.from_i64(id)
+    let ridx = raft_store.last_log_index(g_db) + 1
+    if raft_store.persist_entry(g_db, g_raft.term, ridx, raft_cmd) {
+        let _ = g_raft.append_entry(g_raft.term, raft_cmd)
         let _ = g_raft.advance_commit(g_raft.quorum())
+        let _ = raft_store.persist_meta(g_db, g_raft.term, g_raft.voted_for, g_raft.commit_index, raft_store.load_snapshot_idx(g_db))
     }
     var jb = JsonBuilder.new()
     jb.begin_obj()
@@ -275,8 +295,8 @@ fn h_get_order(req: Request) -> Response {
     let id = str.parse_i64_or(req.param("id"), -1)
     if id <= 0 { return Response.json(400, "{\"error\":\"invalid id\"}") }
     let tenant = req.header("X-Gmodu-Tenant")
-    let q = "SELECT id,tenant,title FROM orders WHERE id = " + str.from_i64(id)
-    let rows = g_db.query(q)
+    assert str.len(scope_sql.tenant_scope("orders", "tenant")) > 0
+    let rows = repository.find_tenant(g_db, "orders", id, "tenant", tenant)
     if rows.len() == 0 || !str.eq(rows.str(0, 1), tenant) {
         return Response.json(404, "{\"error\":\"order not found\"}")
     }
@@ -490,9 +510,12 @@ fn self_test() -> i64 {
     let relogin = http.post_json(base + "/auth/login", "{\"tenant\":\"t1\",\"role\":\"admin\"}")
     assert relogin.status() == 200
     let fresh_hdrs = "Authorization: Bearer " + relogin.json().get_str("token") + "\r\nX-Gmodu-Tenant: t1"
-    assert http.request("GET", base + "/runtime", "", "", fresh_hdrs).status() == 200
+    let final_rt = http.request("GET", base + "/runtime", "", "", fresh_hdrs)
+    assert final_rt.status() == 200
+    assert final_rt.body().contains("\"log_entries\":1")
+    assert final_rt.body().contains("readable_columns")
 
-    println("gmodu shop_api self-test passed: auth/RBAC/tenant/outbox/AI guard/durable approvals/timeout/lease/raft/keyring rotation/metrics/OTLP verified on port $port")
+    println("gmodu shop_api self-test passed: auth/RBAC/tenant/outbox/AI guard/durable approvals/timeout/lease/raft-store/entity-spec/keyring rotation/metrics/OTLP verified on port $port")
     0
 }
 
@@ -503,7 +526,7 @@ fn main() -> i64 {
         eprintln(graph.report())
         return 1
     }
-    var cmd = Cli.new("gmodu-shop", "0.5.0", "gmodu reference modular monolith")
+    var cmd = Cli.new("gmodu-shop", "0.6.0", "gmodu reference modular monolith")
     cmd.opt("port", "p", "8080", "Listen TCP port")
     cmd.flag("self-test", "t", "Run built-in HTTP self-test and exit")
     let _ = cmd.parse()

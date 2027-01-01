@@ -198,30 +198,32 @@ pub fn check_source(source_path: str, source: str) -> SqlCheckReport {
     while li < lines.len() {
         let line = lines.get(li)
         let line_no = li + 1
-        if has_single_quote_interp(line) {
-            push_issue(issues, source_path, line_no, CODE_INJECTION, "interpolation inside single-quoted string")
-        }
-        let n = str.len(line)
-        var i: i64 = 0
-        while i < n {
-            if str.byte_at(line, i) == 34 && !(i > 0 && str.byte_at(line, i - 1) == 92) {
-                let close_idx = find_close_quote(line, i)
-                if close_idx > i {
-                    let tagged = is_tagged_sql(line, i)
-                    let body = quoted_body(line, i + 1, close_idx)
-                    if tagged || is_sql_literal(body) {
-                        checked += 1
-                        let err = check_placeholder_balance(body)
-                        if str.len(err) > 0 {
-                            push_issue(issues, source_path, line_no, err, "invalid placeholders in SQL literal")
+        if !str.starts_with(str.trim(line), "//") {
+            if has_single_quote_interp(line) {
+                push_issue(issues, source_path, line_no, CODE_INJECTION, "interpolation inside single-quoted string")
+            }
+            let n = str.len(line)
+            var i: i64 = 0
+            while i < n {
+                if str.byte_at(line, i) == 34 && !(i > 0 && str.byte_at(line, i - 1) == 92) {
+                    let close_idx = find_close_quote(line, i)
+                    if close_idx > i {
+                        let tagged = is_tagged_sql(line, i)
+                        let body = quoted_body(line, i + 1, close_idx)
+                        if tagged || is_sql_literal(body) {
+                            checked += 1
+                            let err = check_placeholder_balance(body)
+                            if str.len(err) > 0 {
+                                push_issue(issues, source_path, line_no, err, "invalid placeholders in SQL literal")
+                            }
                         }
+                        i = close_idx + 1
+                    } else {
+                        i += 1
                     }
-                    i = close_idx + 1
                 } else {
                     i += 1
                 }
-            } else {
-                i += 1
             }
         }
         li += 1

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.0 (2027-01-01)
+
+- **swarm P3-b 三轨并行**：
+  - `runtime.raft_store`：SQLite 持久化 Raft 日志/元数据/快照，支持 `to_bytes`/`from_bytes` 重启恢复与日志压缩。
+  - `data.scope_sql` + `cli.entity_spec`：`$N` 无撞号重编号、白名单租户作用域；只读 EntitySpec 自动排除敏感列并输出 fail-closed `shadow` Agent 绑定；CLI 新增 `gmodu entity-spec`。
+  - `api.otlp_client` + `data.repository`：基于 `std.h2` 的 HTTP/2+gRPC OTLP 上报（TLS/h2c、`fail_open`）；标识符白名单 + `sql_quote` 租户作用域 CRUD 仓储。
+- **主线集成**：`shop_api` 订单事件落持久化 Raft 日志、按仓储租户作用域查询、输出 EntitySpec 与 Raft-store 统计；修复 `check_sql.check_source` 跳过注释行（消除文档注释误报）。
+- 验收：25 个测试文件 139/139 用例在 `--checked-arith` 下通过，`doctor` 47 / `harden` 74 / `check-sql` 49 文件 0 issue，`gmodu ci: PASS`。
+
 ## 0.5.0 (2027-01-01)
 
 - **swarm P3-a 三轨并行**：

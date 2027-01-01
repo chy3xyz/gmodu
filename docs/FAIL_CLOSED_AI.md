@@ -51,3 +51,7 @@ gmodu policy check bundle.json    # 验签失败返回退出码 1
 ## 6. 密钥轮换
 
 `ai.keyring.KeyRing` 以 `kid` 管理多版本 HS256 密钥：`rotate(kid, secret, now)` 将旧密钥转入宽限验签窗口并激活新密钥，`revoke(kid)` 立即撤销；`shop_api` 的 `POST /auth/rotate` 同步刷新 `api.router.set_signing_secret`，轮换后旧 JWT 立即 401、重新登录获得新签名 token，全程写入审计日志。
+
+## 7. EntitySpec 与 Agent 绑定
+
+`gmodu entity-spec <schema.sql>` 从 SQL 生成只读、按租户隔离的 `EntitySpec`（`readable_columns` 自动排除 `password`/`secret`/`token`/`hash` 等敏感列）与 fail-closed Agent 绑定（`mode: shadow`、`max_risk: read`、`tenant_scope`、`allow_tools: read:<table>`）。结合 `data.scope_sql.render_scoped` 的 `$N` 重编号，业务参数与租户条件不会撞号，避免把参数误绑进租户过滤。
