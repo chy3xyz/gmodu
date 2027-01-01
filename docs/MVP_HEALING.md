@@ -209,4 +209,119 @@ P0 四片全部完成后，由集成方统一：
 
 - **P0 已交付**：4 个框架模块 + 4 组单元测试（37 用例），全部离线通过；新增 0 个 `static mut`（静态槽位保持 26）。
 - **P1 最小闭环已交付**：`examples/healing_mvp.grace`（433 行）、`examples/healing_mvp/schema.sql`（20 表）、`examples/healing_mvp/pack_healing.json`；32 条 scope 路由、manifest precheck、sqlx 分页 fail-closed、LLM Guard 与 HTTP 预检/端到端均通过；本地 PG 18.7 租户隔离通过；已纳入 `tools/ci_check.sh`。
-- **P2/P3 未执行**：属于 2–3 周以上业务与框架级工程（六原语全套服务、WS 线协议、外部集成、解除 `workers(1)`），按分级留待后续阶段。
+- **P2 框架层已交付（见第 8 节）**：4 个模块 + 34 用例，已接入 `examples/healing_mvp.grace --self-test`；完整六原语业务服务、WS protobuf/GOB 与真实外部网络 I/O 留待后续。
+- **P3 未执行**：解除 `workers(1)`、MySQL/多驱动、多端前端词表覆写属于更大规模工程。
+
+## 8. P2 框架层分级改造与共享契约
+
+P2 聚焦可离线验证、可 fail-closed 门禁化的四项框架能力；完整外部网络 I/O 与业务服务编排留待 P2 后续阶段。所有分片遵守 `core <- {api,data,runtime} <- ai <- cli`，**禁止新增 `static mut`**，**禁止修改 `src/cli/*`、`src/runtime/guardrails.grace`、`tools/ci_check.sh`、`README.md`、`docs/*`**（由集成方统一接线）。
+
+| 级别 | 模块 | 文件所有权 | 估算规模 |
+|---|---|---|---|
+| P2-1 | cron / SOP 调度状态机 | `src/runtime/cron.grace`、`tests/runtime_cron_tests.grace` | 2 文件 / 300–450 行 / 6–9 用例 |
+| P2-2 | 租户隔离知识库 / RAG 检索 | `src/data/rag.grace`、`tests/data_rag_tests.grace` | 2 文件 / 300–450 行 / 6–9 用例 |
+| P2-3 | WS 线协议与跨副本 fanout envelope | `src/api/ws_protocol.grace`、`tests/api_ws_protocol_tests.grace` | 2 文件 / 280–420 行 / 6–9 用例 |
+| P2-4 | 外部集成 fail-closed 请求与签名计划 | `src/ai/external_adapter.grace`、`tests/ai_external_adapter_tests.grace` | 2 文件 / 350–500 行 / 6–9 用例 |
+
+### 8.1 `src/runtime/cron.grace`（P2-1）
+
+```grace
+pub const ERR_INVALID_SCHEDULE: str = "invalid_schedule"
+pub const ERR_QUEUE_FULL: str = "cron_queue_full"
+pub const MAX_TASKS: i64 = 128
+
+pub struct CronTask { pub id: str, pub tenant: str, pub kind: str,
+    pub interval_sec: i64, pub next_due: i64, pub payload_json: str, pub enabled: bool }
+pub struct CronScheduler { pub tasks: Vec[CronTask], pub findings: StrVec,
+    pub ticks: i64, pub fired: i64 }
+pub struct DueEvent { pub task_id: str, pub tenant: str, pub kind: str,
+    pub payload_json: str, pub due_at: i64 }
+
+pub fn valid_kind(kind: str) -> bool
+pub fn add_task(mut sched: CronScheduler, take task: CronTask) -> CronScheduler
+pub fn due_at(sched: CronScheduler, now_sec: i64) -> Vec[DueEvent]
+pub fn tick(mut sched: CronScheduler, now_sec: i64) -> CronScheduler
+pub fn pause_task(mut sched: CronScheduler, take id: str) -> CronScheduler
+pub fn report_json(sched: CronScheduler) -> str
+```
+- `kind` 仅允许 `sop_step` / `renewal_reminder` / `assessment_followup`；`interval_sec >= 60`；`tenant` 非空；`id` 合法 ident。
+- 队列满 / 重复 id / 非法任务即 fail-closed（记录 `fatal|cron_*` finding，不加入）；`tick` 只推进到期且 enabled 的任务并按 `interval_sec` 重算 `next_due`，不丢事件、不重复触发。
+- `runtime` 层只 import `core` 与 `std.*`；纯值，无 `static mut`。
+
+### 8.2 `src/data/rag.grace`（P2-2）
+
+```grace
+pub const MAX_CHUNK_CHARS: i64 = 1200
+pub const MAX_RESULTS: i64 = 20
+
+pub struct DocChunk { pub id: str, pub tenant: str, pub doc_key: str,
+    pub text: str, pub metadata_json: str }
+pub struct RagHit { pub chunk_id: str, pub doc_key: str,
+    pub score_x100: i64, pub text: str }
+pub struct RagIndex { pub chunks: Vec[DocChunk], pub findings: StrVec }
+
+pub fn chunk_text(take text: str, max_chars: i64) -> StrVec
+pub fn tokenize(take text: str) -> StrVec
+pub fn add_chunk(mut idx: RagIndex, take chunk: DocChunk) -> RagIndex
+pub fn search(idx: RagIndex, tenant: str, take query: str, limit: i64) -> Vec[RagHit]
+pub fn report_json(idx: RagIndex) -> str
+```
+- `search` 强制 tenant 相等过滤，缺 tenant / limit 越界 / query 空一律返回空结果（fail-closed）；评分用整数词频与查询覆盖率（0..10000 的 `score_x100`），按分数降序，稳定 tie-break。
+- `chunk_text` 按 `max_chars` 切分（1..=MAX_CHUNK_CHARS），不破坏 UTF-8 字符边界（按字节安全或按 ASCII 边界）；不得拼接 SQL。
+- `data` 层只 import `core`、`data.*` 与 `std.*`；纯值，无 `static mut`。
+
+### 8.3 `src/api/ws_protocol.grace`（P2-3）
+
+```grace
+pub const FRAME_JSON: str = "json"
+pub const FRAME_BINARY: str = "binary"
+pub const FRAME_PING: str = "ping"
+pub const FRAME_PONG: str = "pong"
+pub const MAX_ENVELOPE: i64 = 8192
+
+pub struct WsEnvelope { pub v: str, pub tenant: str, pub kind: str,
+    pub scope: str, pub room: str, pub payload: str, pub seq: i64 }
+
+pub fn valid_room(room: str) -> bool
+pub fn encode_envelope(take env: WsEnvelope) -> str
+pub fn decode_envelope(raw: str) -> WsEnvelope
+pub fn cluster_payload(take env: WsEnvelope) -> str
+pub fn report_json(take env: WsEnvelope) -> str
+```
+- `encode_envelope` 输出规范 JSON；`decode_envelope` 严格校验 `v="1"`、kind 白名单、scope 白名单、`valid_room`、tenant 非空、长度 `<= MAX_ENVELOPE`；任何失败返回 `v=""` 的 fail-closed envelope。
+- `cluster_payload` 输出适合 `data.pg_events.publish` 的紧凑字符串（长度受限、无换行/控制字符）；**不 import `data.pg_events`**（api→data 分层违规），由调用方接线跨副本 fanout。
+- `api` 层只 import `core`、`api.*` 与 `std.*`；纯值，无 `static mut`。
+
+### 8.4 `src/ai/external_adapter.grace`（P2-4）
+
+```grace
+pub const ADAPTER_S3: str = "s3"
+pub const ADAPTER_SES: str = "ses"
+pub const ADAPTER_STRIPE: str = "stripe"
+pub const ADAPTER_SFTP_FIN: str = "sftp_fin"
+pub const ADAPTER_WECHAT: str = "wechat"
+
+pub struct AdapterRequest { pub adapter: str, pub method: str, pub host: str,
+    pub path: str, pub body: str, pub idempotency_key: str }
+pub struct AdapterPlan { pub ok: bool, pub method: str, pub path: str,
+    pub target: str, pub headers_json: str, pub body: str, pub code: str }
+
+pub fn valid_adapter(name: str) -> bool
+pub fn sign_aws_v4(take req: AdapterRequest, take secret_key: str,
+    region: str, service: str, now_sec: i64) -> AdapterPlan
+pub fn sign_webhook(raw_body: str, take secret: str, signature: str) -> bool
+pub fn build_plan(take req: AdapterRequest, take secret: str,
+    region: str, now_sec: i64) -> AdapterPlan
+pub fn report_json(take plan: AdapterPlan) -> str
+```
+- 这是 **fail-closed 请求与签名计划层**，不直接发网络请求；实际 TCP 发送由调用方按 plan 执行。
+- `sign_aws_v4` 使用 `std.crypto` 的 SHA-256 / HMAC-SHA256 生成 AWS SigV4 规范请求与 `Authorization` 头；`build_plan` 按 adapter 分派（s3/ses → SigV4，stripe/wechat/sftp_fin → Bearer/签名计划或拒绝未实现模式），非法 adapter/host/path/method 一律 `ok=false`。
+- `sign_webhook` 恒定时间比较 HMAC-SHA256 签名，缺 secret 或空签名返回 false。
+- `report_json` **绝不泄露 secret_key / secret / Authorization 原始值**；仅输出 adapter、method、target、code 与布尔摘要。
+- `ai` 层可 import `core`/`data`/`runtime` 与 `std.*`，不得 import `api`；纯值，无 `static mut`。
+
+### 8.5 P2 落地状态
+
+- 4 个模块全部交付并通过离线单元测试（8 + 8 + 9 + 9 = 34 用例），0 新增 `static mut`（静态槽位保持 26）；已接入 `examples/healing_mvp.grace --self-test`（602 行），离线与本地 PostgreSQL 18.7 联调通过。
+- `api.ws_protocol.MAX_ENVELOPE = 8192`，而 `data.pg_events.publish` 通道载荷上限为 8000 字节；调用方通过 `pg_events` 做跨副本 fanout 时须把 envelope 限制在 8000 字节内。
+- `ai.external_adapter` 只产出签名/请求计划，不发起网络 I/O；`sftp_fin` 以 `unsupported_transport` fail-closed。AWS SigV4 的 `Credential=` 使用固定非密钥标签 `AWS_CREDENTIAL_LABEL="GMODU"`（接口未传 `access_key_id`）。

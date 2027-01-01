@@ -110,6 +110,10 @@ core  <-  { api, data, runtime }  <-  ai  <-  cli / examples
 | Multi app scope routes & module-flag gates | `api.app_scope` | Implemented (`admin-api` / `app-api` / `public` scopes, permission enforcement, duplicate & privilege-conflict checks) |
 | Industry Pack Manifest / precheck / install plan | `core.industry_pack` + `examples/healing_mvp/pack_healing.json` | Implemented (fail-closed manifest parsing, table/flag/deny-topic precheck, ordered install plan) |
 | Fail-Closed LLM HTTP/SSE client | `ai.llm_client` | Implemented (OpenAI-compatible JSON, deny-topic Guard, SSE/chunked decode, key-free reporting) |
+| Cron / SOP scheduling state machine | `runtime.cron` | Implemented (bounded task queue, tenant-bound due events, tick advancement, pause) |
+| Tenant-scoped knowledge index / RAG | `data.rag` | Implemented (UTF-8 safe chunking, tokenization, exact tenant filter, integer coverage scoring) |
+| WebSocket line protocol & fanout envelope | `api.ws_protocol` | Implemented (versioned JSON envelope, strict validation, compact cluster payload) |
+| External integration sign & request plan | `ai.external_adapter` | Implemented (AWS SigV4, HMAC webhook constant-time check, Stripe/WeChat plans, SFTP fail-closed; plan only, no network I/O) |
 
 ## New in 0.8.0
 

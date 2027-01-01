@@ -1,9 +1,11 @@
-// examples/healing_mvp.grace — P1 healing Industry Pack single-pack MVP.
+// examples/healing_mvp.grace — healing Industry Pack single-pack MVP (P0 + P2 gates).
 //
 // Wires the four P0 modules into one runnable, self-checking, PostgreSQL-ready
 // example: api.app_scope (32 routes), core.industry_pack (manifest precheck),
 // data.sqlx (tenant-bound pagination), ai.llm_client (fail-closed guard), plus
-// the existing api.router.Router HTTP preflight/serve gate. No new global slots.
+// the existing api.router.Router HTTP preflight/serve gate. --self-test also
+// exercises the four lightweight P2 framework gates: runtime.cron, data.rag,
+// api.ws_protocol and ai.external_adapter. No new global slots (static 26).
 //
 //   grace check examples/healing_mvp.grace
 //   grace run --checked-arith examples/healing_mvp.grace -- --self-test
@@ -13,6 +15,8 @@
 use std.str
 use std.sys
 use std.time
+use std.enc
+use std.crypto
 use std.fs
 use std.cli.{Cli}
 use std.http
@@ -30,7 +34,11 @@ use api.middleware.{RateLimiter}
 use data.sqlx
 use data.check_sql
 use ai.llm_client
+use ai.external_adapter
 use runtime.guardrails
+use runtime.cron
+use data.rag
+use api.ws_protocol
 
 const SELFTEST_SECRET: str = "gmodu-healing-mvp-selftest-secret"
 const MANIFEST_PATH: str = "examples/healing_mvp/pack_healing.json"
@@ -309,6 +317,161 @@ fn llm_check() -> i64 {
     0
 }
 
+/// P2-1: cron / SOP scheduler admission, due/tick/pause and fail-closed gates.
+fn p2_cron_check() -> i64 {
+    var s = cron.CronScheduler {
+        tasks: Vec[cron.CronTask].new(),
+        findings: StrVec.new(),
+        ticks: 0,
+        fired: 0,
+    }
+    s = cron.add_task(mut s, cron.CronTask {
+        id: "sop_daily",
+        tenant: "t1",
+        kind: "sop_step",
+        interval_sec: 60,
+        next_due: 100,
+        payload_json: "{}",
+        enabled: true,
+    })
+    assert s.tasks.len() == 1 && s.findings.len() == 0
+
+    let now: i64 = 200
+    let due = cron.due_at(s, now)
+    assert due.len() == 1 && str.eq(due[0].task_id, "sop_daily")
+    assert str.eq(due[0].tenant, "t1") && str.eq(due[0].kind, "sop_step")
+    assert due[0].due_at == 100
+
+    s = cron.tick(mut s, now)
+    assert s.fired == 1 && s.ticks == 1
+    assert s.tasks[0].next_due > now
+    assert cron.due_at(s, now).len() == 0
+
+    s = cron.pause_task(mut s, "sop_daily")
+    assert !s.tasks[0].enabled
+    assert cron.due_at(s, s.tasks[0].next_due).len() == 0
+
+    let tasks_before = s.tasks.len()
+    let findings_before = s.findings.len()
+    let bad_kind = cron.CronTask {
+        id: "bad_kind", tenant: "t1", kind: "not_a_kind",
+        interval_sec: 60, next_due: 100, payload_json: "{}", enabled: true,
+    }
+    let s1 = cron.add_task(mut s, bad_kind)
+    assert s1.tasks.len() == tasks_before && s1.findings.len() == findings_before + 1
+    assert str.contains(s1.findings.get(findings_before), cron.ERR_INVALID_SCHEDULE)
+    let findings_before2 = s.findings.len()
+    let short_interval = cron.CronTask {
+        id: "short_interval", tenant: "t1", kind: "sop_step",
+        interval_sec: 30, next_due: 100, payload_json: "{}", enabled: true,
+    }
+    let s2 = cron.add_task(mut s, short_interval)
+    assert s2.tasks.len() == tasks_before && s2.findings.len() == findings_before2 + 1
+    assert str.contains(s2.findings.get(findings_before2), cron.ERR_INVALID_SCHEDULE)
+    assert json_valid(cron.report_json(s2))
+    0
+}
+
+/// P2-2: tenant-isolated RAG retrieval and aggregate-only report.
+fn p2_rag_check() -> i64 {
+    var idx = rag.RagIndex { chunks: Vec[rag.DocChunk].new(), findings: StrVec.new() }
+    idx = rag.add_chunk(mut idx, rag.DocChunk {
+        id: "c_t1", tenant: "t1", doc_key: "breathing",
+        text: "daily breathing exercise for healing", metadata_json: "{}",
+    })
+    idx = rag.add_chunk(mut idx, rag.DocChunk {
+        id: "c_t2", tenant: "t2", doc_key: "breathing",
+        text: "daily breathing exercise for t2", metadata_json: "{}",
+    })
+    assert idx.chunks.len() == 2 && idx.findings.len() == 0
+
+    let hits = rag.search(idx, "t1", "breathing exercise", 5)
+    assert hits.len() == 1 && str.eq(hits[0].chunk_id, "c_t1")
+    assert str.eq(hits[0].doc_key, "breathing") && hits[0].score_x100 > 0
+    assert rag.search(idx, "", "breathing exercise", 5).len() == 0
+
+    let rep = rag.report_json(idx)
+    assert json_valid(rep)
+    assert !str.contains(rep, "daily breathing") && !str.contains(rep, "metadata_json")
+    0
+}
+
+fn p2_ws_env() -> ws_protocol.WsEnvelope {
+    ws_protocol.WsEnvelope {
+        v: "1", tenant: "t1", kind: ws_protocol.FRAME_JSON,
+        scope: "app-api", room: "healing:t1",
+        payload: "{\"step\":\"breathe\"}", seq: 7,
+    }
+}
+
+/// P2-3: WS envelope round-trip, fail-closed decode and bounded cluster payload.
+fn p2_ws_check() -> i64 {
+    let raw = ws_protocol.encode_envelope(p2_ws_env())
+    assert str.len(raw) > 0 && json_valid(raw)
+    let back = ws_protocol.decode_envelope(raw)
+    assert str.eq(back.v, "1") && str.eq(back.tenant, "t1")
+    assert str.eq(back.kind, ws_protocol.FRAME_JSON) && str.eq(back.scope, "app-api")
+    assert str.eq(back.room, "healing:t1") && str.eq(back.payload, "{\"step\":\"breathe\"}")
+    assert back.seq == 7
+
+    let bad_raw = "{\"v\":\"1\",\"tenant\":\"t1\",\"kind\":\"json\",\"scope\":\"app-api\",\"room\":\"bad/room\",\"payload\":\"{}\",\"seq\":1}"
+    let bad = ws_protocol.decode_envelope(bad_raw)
+    assert str.eq(bad.v, "") && bad.seq == -1
+
+    let compact = ws_protocol.cluster_payload(p2_ws_env())
+    assert str.len(compact) > 0 && str.len(compact) <= 8000
+    assert json_valid(compact)
+    0
+}
+
+fn p2_adapter_req(take adapter: str) -> external_adapter.AdapterRequest {
+    external_adapter.AdapterRequest {
+        adapter: adapter,
+        method: "GET",
+        host: "s3.us-east-1.amazonaws.com",
+        path: "/healing/t1/plan.json",
+        body: "",
+        idempotency_key: "",
+    }
+}
+
+/// P2-4: SigV4 planning, fail-closed secret/sftp gates and redacted report.
+fn p2_adapter_check() -> i64 {
+    let plan = external_adapter.sign_aws_v4(
+        p2_adapter_req(external_adapter.ADAPTER_S3), SELFTEST_SECRET,
+        "us-east-1", "s3", 1700000000)
+    assert plan.ok && str.eq(plan.code, "")
+    assert json_valid(plan.headers_json)
+    let doc = JsonDoc.parse(plan.headers_json)
+    let auth = doc.get_str("Authorization")
+    assert str.starts_with(auth, "AWS4-HMAC-SHA256") && str.contains(auth, "Signature=")
+    let pos = str.find(auth, "Signature=")
+    let sig = str.slice(auth, pos + 10, str.len(auth))
+    assert str.len(sig) == 64 && enc.hex_decode_valid(sig)
+
+    let no_secret = external_adapter.sign_aws_v4(
+        p2_adapter_req(external_adapter.ADAPTER_S3), "",
+        "us-east-1", "s3", 1700000000)
+    assert !no_secret.ok && str.eq(no_secret.code, external_adapter.CODE_MISSING_SECRET)
+
+    let webhook_body = "{\"tenant\":\"t1\",\"step\":\"breathe\"}"
+    let mac = crypto.hmac_sha256_str(SELFTEST_SECRET, webhook_body)
+    assert external_adapter.sign_webhook(webhook_body, SELFTEST_SECRET, "sha256=" + mac)
+    assert !external_adapter.sign_webhook(webhook_body + "!", SELFTEST_SECRET, "sha256=" + mac)
+
+    let sftp = external_adapter.build_plan(
+        p2_adapter_req(external_adapter.ADAPTER_SFTP_FIN), SELFTEST_SECRET,
+        "us-east-1", 1700000000)
+    assert !sftp.ok && str.eq(sftp.code, external_adapter.CODE_UNSUPPORTED_TRANSPORT)
+
+    let rep = external_adapter.report_json(plan)
+    assert json_valid(rep)
+    assert !str.contains(rep, SELFTEST_SECRET)
+    assert !str.contains(rep, sig)
+    assert !str.contains(rep, "AWS4-HMAC-SHA256")
+    0
+}
+
 fn build_routes(t: ScopeTable) -> Vec[RouteSpec] {
     var routes = Vec[RouteSpec].new()
     var i: i64 = 0
@@ -421,6 +584,12 @@ fn main() -> i64 with fs.Read + net.Tcp {
     let _ = sqlx_check()
     let _ = llm_check()
     let _ = router_check(take table)
+
+    let _ = p2_cron_check()
+    let _ = p2_rag_check()
+    let _ = p2_ws_check()
+    let _ = p2_adapter_check()
+    println("gmodu healing-mvp P2 gates passed: cron/rag/ws-protocol/adapter")
 
     let dsn = sys.env("GMODU_PG_DSN") ?? ""
     if cmd.has("pg") && str.len(dsn) > 0 {
