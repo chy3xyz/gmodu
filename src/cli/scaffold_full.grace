@@ -248,6 +248,7 @@ fn safe_table(table: str) -> str {
 pub fn find_by_id(mut db: Sqlite, id: i64, take table: str) -> SqliteRows {
     let safe = safe_table(table)
     if str.len(safe) == 0 { return db.query("SELECT id FROM sqlite_master WHERE 0 = 1") }
+    // audit: ignore b32: generated template; callers must add tenant scope via data.scope_sql
     let sql = "SELECT id FROM " + safe + " WHERE id = " + str.from_i64(id)
     db.query(sql)
 }

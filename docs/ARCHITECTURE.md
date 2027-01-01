@@ -49,4 +49,5 @@ Grace 的 `Vec`/`StrVec`/`Dict`/`Sqlite` 等是 RAII handle。把含这些字段
 - **P3-a（已交付，0.5.0）**：`runtime.raft` 确定性复制/成员变更状态机、`ai.keyring` kid 版本化密钥轮换与撤销、`api.extract` + `api.validator` 声明式提取与 DTO 校验、`data.check_sql` + `gmodu check-sql` 离线 SQL 门禁、`gmodu scaffold-full` 可编译分层代码生成。
 - **P3-b（已交付，0.6.0）**：`runtime.raft_store` SQLite 日志/元数据持久化与快照压缩、`data.scope_sql` 无撞号 `$N` 重编号、`cli.entity_spec` 只读租户 EntitySpec 与 fail-closed Agent 绑定、`api.otlp_client` HTTP/2+gRPC 上报客户端（含 fail_open）、`data.repository` 租户作用域参数化 CRUD。
 - **P3-c（已交付，0.7.0）**：`runtime.raft_transport` RPC 编解码/心跳/带超时 TCP 发送、`api.grpc_server` 基于 `std.h2` 的 unary gRPC 服务端传输、`api.sampling` 确定性 OTLP 采样、`ai.kms` 本地密封清单/环境密钥 provider 抽象（非外部 HSM 网络协议）。
-- **P3-d（剩余）**：Raft 多节点快照同步与集群自动选举驱动、外部云 KMS/HSM 网络后端、真正多 worker 状态独占/无锁模型（需 Grace 静态 race freedom 支撑）；另有 MySQL 驱动与慢连接物理超时内核接入。
+- **P3-d（部分交付，0.8.0）**：`runtime.raft_cluster` 确定性多节点选举/投票/心跳/多数派提交/快照追赶与脑裂防护；`cli.context` 单模块公开契约摘要、`cli.rules.explain` 规则解释、`cli.audit_rules` b32/b33/b34/b35 治理门禁与 `cli.ci_report` JSON/限流日志。
+- **P3-d（剩余）**：外部云 KMS/HSM 网络后端、真正多 worker 状态独占/无锁模型（需 Grace 静态 race freedom 支撑）；另有 MySQL 驱动、Raft 真实网络心跳自动驱动与慢连接物理超时内核接入。

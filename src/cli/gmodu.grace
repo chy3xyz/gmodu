@@ -13,6 +13,11 @@
 //!   gmodu entity-spec <sql> emit read-only tenant-scoped EntitySpec & agent binding
 //!   gmodu scaffold-full <sql> [--name app] [--out dir]
 //!                        generate compilable layered Grace modules
+//!   gmodu context <dir> [--module name] [--format json|compact|text]
+//!                        extract public module contract summaries
+//!   gmodu explain-rule <id | --list>
+//!                        explain an audit rule with examples and fix hints
+//!   gmodu ci <dir> [--json]  run all gates (JSON report and bounded log)
 //!   gmodu selftest       run all built-in core invariants
 //!   gmodu help           show usage
 
@@ -35,13 +40,17 @@ use runtime.worker.{WorkerMailbox}
 use cli.scaffold.{ScaffoldPlan, parse_tables, render_module, render_agents_md}
 use cli.scaffold_full.{FullPlan, parse_schema, render_model, render_repository, render_api, render_package}
 use cli.entity_spec
+use cli.context
+use cli.rules
+use cli.audit_rules
+use cli.ci_report
 use data.check_sql
 use ai.guard
 use ai.audit
 use ai.evalsuite
 use ai.policy_bundle
 
-const GMODU_VERSION: str = "0.7.0"
+const GMODU_VERSION: str = "0.8.0"
 
 fn owner_layer(path: str) -> str {
     if str.contains(path, "/core/") { return "core" }
@@ -461,7 +470,11 @@ fn entity_spec_cmd(sql_path: str) -> i64 with fs.Read {
 }
 
 fn run_grace_tests() -> i64 with fs.Read {
-    let raw = sys.env("GRACE_BIN") ?? sys.env("GRACE_TEST_BIN") ?? "./build/grace"
+    var raw = sys.env("GRACE_BIN") ?? sys.env("GRACE_TEST_BIN") ?? ""
+    if str.len(raw) == 0 {
+        raw = "../grace/build/grace"
+        if !fs.exists(raw) { raw = "./build/grace" }
+    }
     let gbin = fs.abs_path(raw)
     let files = fs.walk_dir("tests")
     var total: i64 = 0
@@ -489,10 +502,76 @@ fn run_grace_tests() -> i64 with fs.Read {
     0
 }
 
+fn audit_rules_dir(dir: str) -> i64 with fs.Read {
+    let files = fs.walk_dir(dir)
+    var reports = Vec[audit_rules.AuditReport].new()
+    var total: i64 = 0
+    var i: i64 = 0
+    while i < files.len() {
+        let path = files.get(i)
+        if str.ends_with(path, ".grace") && !str.contains(path, "/tests/")
+            && !str.ends_with(path, "src/cli/rules.grace")
+            && !str.ends_with(path, "src/cli/audit_rules.grace") {
+            total += 1
+            reports.push(audit_rules.scan_source(path, fs.read_text(path)))
+        }
+        i += 1
+    }
+    let merged = audit_rules.merge_reports(take reports)
+    var msg = StringBuilder.new()
+    msg.push_str("gmodu audit-rules: ")
+    msg.push_str(str.from_i64(total))
+    msg.push_str(" files, ")
+    msg.push_str(str.from_i64(merged.blockers))
+    msg.push_str(" blockers, ")
+    msg.push_str(str.from_i64(merged.advisories))
+    msg.push_str(" advisories")
+    println(msg.finish())
+    if merged.findings.len() > 0 {
+        println(audit_rules.report_text(merged, 20))
+    }
+    if merged.blockers > 0 { return 1 }
+    0
+}
+
+fn context_cmd(root: str, take module: str, format: str) -> i64 with fs.Read {
+    if str.len(module) == 0 {
+        let mods = context.list_modules(root)
+        var i: i64 = 0
+        while i < mods.len() {
+            println(mods.get(i))
+            i += 1
+        }
+        return 0
+    }
+    let c = context.scan_module(root, module)
+    if str.eq(format, "json") {
+        println(context.contract_json(c))
+    } else if str.eq(format, "compact") {
+        println(context.contract_compact(c))
+    } else {
+        println(context.contract_json(c))
+    }
+    0
+}
+
+fn explain_cmd(arg: str) -> i64 {
+    if str.len(arg) == 0 || str.eq(arg, "--list") {
+        println(rules.list_json())
+        return 0
+    }
+    println(rules.explain(arg))
+    if str.starts_with(rules.explain(arg), "unknown_rule: ") { return 1 }
+    0
+}
+
 fn main() -> i64 with fs.Read + fs.Write {
     var cmd = Cli.new("gmodu", GMODU_VERSION, "Grace modular monolith & fail-closed AI framework")
     cmd.opt("name", "n", "app", "Application name for scaffold")
     cmd.opt("out", "o", "", "Output directory (default: print to stdout)")
+    cmd.opt("format", "f", "text", "Output format (json|compact|text)")
+    cmd.opt("module", "m", "", "Module name for context command")
+    cmd.flag("json", "j", "Emit JSON CI report")
     let _ = cmd.parse()
     if cmd.wants_help() {
         print(cmd.help_text())
@@ -512,7 +591,23 @@ fn main() -> i64 with fs.Read + fs.Write {
         let s = selftest()
         let t = run_grace_tests()
         let q = check_sql_dir(target)
-        if d != 0 || h != 0 || s != 0 || t != 0 || q != 0 { return 1 }
+        let a = audit_rules_dir(target)
+        var rep = ci_report.new()
+        rep.add("doctor", d == 0, "layer import boundary")
+        rep.add("harden", h == 0, "dynamic SQL / secrets / FFI")
+        rep.add("selftest", s == 0, "built-in invariants")
+        rep.add("tests", t == 0, "grace test --checked-arith")
+        rep.add("check-sql", q == 0, "SQL placeholder and injection check")
+        rep.add("audit-rules", a == 0, "b32/b33/b34/b35 audit rules")
+        let final_rep = rep.finalize()
+        if cmd.has("json") {
+            println(ci_report.to_json(final_rep))
+            return ci_report.exit_code(final_rep)
+        }
+        if ci_report.exit_code(final_rep) != 0 {
+            println(ci_report.limited_log(final_rep, 40))
+            return 1
+        }
         println("gmodu ci: PASS")
         return 0
     }
@@ -521,6 +616,7 @@ fn main() -> i64 with fs.Read + fs.Write {
         println("gmodu check: pre-serve gates = module graph + route catalog + capability firewall")
         println("gmodu check: P1 = singleflight + outbox retry/DLQ + supervisor/HotBus/pool + OpenAPI schema")
         println("gmodu check: P2 = Redis RESP + ClusterView/dlock + Ed25519 policy bundle + gRPC/OTLP wire + scaffold")
+        println("gmodu check: P3 = Raft cluster/snapshot + gRPC server + OTLP sampling + context/explain-rule/ci --json")
         return 0
     }
     if str.eq(sub, "scaffold") {
@@ -553,6 +649,11 @@ fn main() -> i64 with fs.Read + fs.Write {
             return 1
         }
         return entity_spec_cmd(sql_path)
+    }
+    if str.eq(sub, "context") { return context_cmd(target, cmd.get("module"), cmd.get("format")) }
+    if str.eq(sub, "explain-rule") {
+        let arg = if cmd.pos_count() > 1 { cmd.pos(1) } else { "" }
+        return explain_cmd(arg)
     }
     if str.eq(sub, "selftest") { return selftest() }
     println("unknown subcommand '" + sub + "'; try 'gmodu --help'")

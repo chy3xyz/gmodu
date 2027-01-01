@@ -34,6 +34,16 @@ $GRACE_BIN run src/cli/gmodu.grace -- entity-spec schema.sql
 $GRACE_BIN run src/cli/gmodu.grace -- policy demo
 $GRACE_BIN run src/cli/gmodu.grace -- policy check bundle.json
 
+# 单模块公开契约摘要（配置 AI/Agent 工具边界，不输出实现体）
+$GRACE_BIN run src/cli/gmodu.grace -- context . --module api --format compact
+
+# 规则目录与单条规则解释
+$GRACE_BIN run src/cli/gmodu.grace -- explain-rule --list
+$GRACE_BIN run src/cli/gmodu.grace -- explain-rule b32
+
+# 全量门禁（JSON 精简报告）
+$GRACE_BIN run src/cli/gmodu.grace -- ci . --json
+
 # 全量测试
 ./tools/ci_check.sh
 ```
@@ -69,9 +79,16 @@ core  <-  { api, data, runtime }  <-  ai  <-  cli / examples
 | Fail-Closed `ai.Guard` / EvalSuite / TraceLog | `ai.guard` + `ai.audit` + `ai.evalsuite` | 核心已实现 |
 | `scaffold` / `doctor` / `harden` / `ci` | `gmodu scaffold` / `doctor` / `harden` / `ci` | 已实现（SQL -> 分层模块与 AGENTS 骨架） |
 | Prometheus `/metrics` / OTLP JSON | `api.metrics.Registry` + `api.tracing.TraceLog` | 已实现（文本 exposition + OTLP JSON spans） |
-| gRPC / OTLP wire 编码 | `api.grpc` + `api.otlp_export`（帧/Varint/Protobuf/`grpc-status` trailer） | wire 层已实现（未接完整 HTTP/2 服务端传输） |
+| gRPC / OTLP wire 编码 | `api.grpc` + `api.otlp_export` + `api.grpc_server` | 已实现（帧/Varint/Protobuf/`grpc-status` trailer + HTTP/2 unary 服务端传输） |
 | ClusterView / 分布式锁 / 策略包 | `runtime.cluster` + `runtime.dlock` + `ai.policy_bundle` | 读侧路由 + Quorum + fencing token + Ed25519 策略验签 |
-| Raft 复制 / OTLP gRPC 服务端 / 策略审批持久化 | — | 未实现（见 `docs/ARCHITECTURE.md`） |
+| Raft 复制 / 策略审批持久化 | `runtime.raft` + `runtime.raft_store` + `runtime.raft_transport` + `runtime.raft_cluster` + `data.durable_state` | 已实现（确定性多节点选举/快照追赶 + SQLite 持久化；外部网络传输由调用方驱动） |
+| `context --module` / `explain-rule` / `ci --json` | `cli.context` + `cli.rules` + `cli.ci_report` | 已实现（公开契约摘要、规则解释、限流 JSON 报告） |
+
+## 0.8.0 新增能力
+
+- **Raft 多节点集群驱动**：`runtime.raft_cluster` 以确定性错峰选举超时、投票授权与多数派判定、leader 心跳、日志多数派提交与落后节点 `install_snapshot` 追赶串起 `raft`/`raft_store`/`raft_transport`；同 term 单 leader 脑裂防护可静态检查。`shop_api` 启动完成三节点确定性选举并在订单提交时推进集群复制。
+- **模块公开契约摘要**：`gmodu context <dir> [--module name] [--format json|compact|text]` 抽取 `public_files`/`public_functions`/`public_types`/`routes`/`dependencies`，不输出私有函数与实现体（对齐 zmodu `context --module`）。
+- **规则解释与治理门禁**：`gmodu explain-rule <id | --list>` 输出 summary/exact_condition/bad_example/good_example/ignore_syntax/fix_hint；`cli.audit_rules` 新增 b32（缺租户列 WHERE，阻断）、b33/b34/b35（advisory）与 `// audit: ignore <rule>` 豁免；`gmodu ci --json` 输出精简报告与限流错误日志。
 
 ## 0.7.0 新增能力
 

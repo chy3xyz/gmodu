@@ -1,6 +1,6 @@
 Package {
     name: "gmodu"
-    version: "0.7.0"
+    version: "0.8.0"
     entry: "src/cli/gmodu.grace"
     caps: [.Stdio, .FsRead, .FsWrite, .NetListen, .NetHttp, .NetTcp, .Clock, .Env]
     test_caps: [.Stdio, .FsRead, .FsWrite, .NetListen, .NetHttp, .NetTcp, .Clock, .Env]

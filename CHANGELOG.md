@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.8.0 (2027-01-01)
+
+- **swarm P3-d 三轨并行**：
+  - `runtime.raft_cluster`：确定性错峰选举超时、投票授权与多数派当选、leader 心跳、日志多数派提交、落后节点 `install_snapshot` 追赶与同 term 单 leader 脑裂防护。
+  - `cli.context` + `cli.rules`：单模块公开契约摘要（`public_files`/`public_functions`/`public_types`/`routes`/`dependencies`，不含实现体）与 12 条规则解释（summary/exact_condition/bad_example/good_example/ignore_syntax/fix_hint）。
+  - `cli.audit_rules` + `cli.ci_report`：b32 阻断（缺租户谓词按 id SQL，`gmodu_*` 元数据表豁免）、b33/b34/b35 advisory 与行级 `// audit: ignore` 豁免；`ci --json` 精简报告与 40 行限流日志。
+- **主线集成**：CLI 新增 `context` / `explain-rule` / `ci --json`；`gmodu ci` 纳入 `audit-rules`；`shop_api` 启动三节点确定性选举并在订单提交时推进集群复制；修复 b32 对框架内部表的误报与脚手架模板豁免；版本升 0.8.0。
+- 验收：32 个测试文件 185/185 用例在 `--checked-arith` 下通过，`doctor`/`harden`/`check-sql`/`audit-rules` 0 阻断，`gmodu ci --json` ok=true，`shop_api --self-test` 通过。
+
 ## 0.7.0 (2027-01-01)
 
 - **swarm P3-c 三轨并行**：

@@ -48,6 +48,9 @@
 | 生成 Agent 数据绑定走 `gmodu entity-spec`，敏感列不得进入可读视图 | 把 `password_hash`/`token` 等列暴露给模型或 Agent 工具 |
 | 密钥来源走 `ai.kms` provider（env/sealed），诊断输出只含元数据 | 在日志/统计中打印密钥明文或直接读未校验 env |
 | 高流量 span 经 `api.sampling` 确定性采样与有界上限 | 无上限记录每个 trace 导致内存膨胀 |
+| 租户业务表按 id 读写必须带 tenant 谓词（`cli.audit_rules` b32 阻断）；豁免需行级 `// audit: ignore b32` 或 `// tenant: global` | 仅按 `id` 查询/更新跨租户数据 |
+| JWT 路由显式声明 `.permission`/`.roles`（b34 advisory）；响应不直接序列化裸实体敏感字段（b35） | 隐式放宽鉴权或把 `password_hash`/`token` 写进 JSON 响应 |
+| 对外暴露模块边界用 `gmodu context --module <name>`，规则用法查 `gmodu explain-rule <id>` | 直接向 Agent 交付实现体或凭记忆解释门禁规则 |
 | `take` 转移含 RAII handle 的 struct（如 `ModuleGraph`） | 把 `Vec`/`StrVec`/`Dict` 容器按值嵌入多个 struct 并重复 drop |
 | 密钥从 `sys.env("GMODU_SECRET")` 读取 | 源码硬编码 `sk-` 类密钥（`gmodu harden` 阻断） |
 | 纯函数默认无 `with` 能力；I/O 显式声明 `with fs.Read` | 隐式依赖环境能力（编译报 `unhandled_effect`） |
@@ -58,6 +61,7 @@
 ```sh
 GRACE_BIN=../grace/build/grace ./tools/ci_check.sh
 $GRACE_BIN run src/cli/gmodu.grace -- ci .
+$GRACE_BIN run src/cli/gmodu.grace -- ci . --json
 $GRACE_BIN run examples/shop_api.grace -- --self-test
 ```
 

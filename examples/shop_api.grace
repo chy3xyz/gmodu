@@ -58,6 +58,7 @@ use runtime.guardrails
 use runtime.raft
 use runtime.raft_store
 use runtime.raft_transport
+use runtime.raft_cluster
 use cli.entity_spec
 use ai.guard
 use ai.keyring
@@ -94,6 +95,7 @@ static mut g_sampling: sampling.SamplingPolicy = 0
 static mut g_kms: kms.KmsProvider = 0
 static mut g_transport: raft_transport.TransportStats = 0
 static mut g_grpc: grpc_server.GrpcService = 0
+static mut g_raft_cluster: raft_cluster.ClusterCoordinator = 0
 static mut g_policy_ok: bool = false
 static mut g_policy_mode: str = ""
 
@@ -150,6 +152,14 @@ fn store_init(take secret_key: str) {
     assert str.len(kms.active(g_kms)) > 0
     g_sampling = sampling.SamplingPolicy.new("trace_id_ratio", 1000, 10000)
     g_transport = raft_transport.TransportStats { sent: 0, received: 0, rejected: 0, heartbeats: 0 }
+    g_raft_cluster = raft_cluster.ClusterCoordinator.new()
+    let _ = g_raft_cluster.add_node("node-local", "127.0.0.1:9401", 0)
+    let _ = g_raft_cluster.add_node("node-peer-a", "127.0.0.1:9402", 0)
+    let _ = g_raft_cluster.add_node("node-peer-b", "127.0.0.1:9403", 0)
+    let cev = g_raft_cluster.election_timeout("node-local", 1000)
+    let _ = g_raft_cluster.handle_vote("node-local", "node-local", cev.term, 1001)
+    let _ = g_raft_cluster.handle_vote("node-peer-a", "node-local", cev.term, 1001)
+    let _ = g_raft_cluster.maybe_become_leader("node-local", 1002)
     g_grpc = grpc_server.GrpcService.new()
     g_grpc.register("/gmodu.health/Check", grpc_health)
     g_grpc.register("/gmodu.runtime/Stats", grpc_runtime)
@@ -236,6 +246,7 @@ fn h_runtime(_req: Request) -> Response {
     jb.kv_raw("sampling", g_sampling.stats_json())
     jb.kv_raw("kms", kms.stats_json(g_kms))
     jb.kv_raw("raft_transport", raft_transport.stats_json(g_transport))
+    jb.kv_raw("raft_cluster", g_raft_cluster.stats_json())
     jb.kv_i64("grpc_health_idx", g_grpc.find("/gmodu.health/Check"))
     jb.kv_i64("grpc_runtime_idx", g_grpc.find("/gmodu.runtime/Stats"))
     jb.kv_raw("supervisor", g_sup.stats_json())
@@ -317,6 +328,7 @@ fn h_create_order(req: Request) -> Response {
         let _ = g_raft.append_entry(g_raft.term, raft_cmd)
         let _ = g_raft.advance_commit(g_raft.quorum())
         let _ = raft_store.persist_meta(g_db, g_raft.term, g_raft.voted_for, g_raft.commit_index, raft_store.load_snapshot_idx(g_db))
+        let _ = g_raft_cluster.replicate_entry("node-local", raft_cmd, g_raft_cluster.quorum(), 0)
     }
     var jb = JsonBuilder.new()
     jb.begin_obj()
@@ -555,8 +567,11 @@ fn self_test() -> i64 {
     assert final_rt.body().contains("\"grpc_health_idx\":0")
     assert final_rt.body().contains("\"loaded\":1")
     assert final_rt.body().contains("\"sampled\":2")
+    assert final_rt.body().contains("\"raft_cluster\"")
+    assert final_rt.body().contains("\"leader_id\":\"node-local\"")
+    assert final_rt.body().contains("\"split_brain_safe\":true")
 
-    println("gmodu shop_api self-test passed: auth/RBAC/tenant/outbox/AI guard/durable approvals/timeout/lease/raft-store/entity-spec/keyring rotation/metrics/OTLP verified on port $port")
+    println("gmodu shop_api self-test passed: auth/RBAC/tenant/outbox/AI guard/durable approvals/timeout/lease/raft-cluster/entity-spec/keyring rotation/metrics/OTLP verified on port $port")
     0
 }
 
@@ -567,7 +582,7 @@ fn main() -> i64 {
         eprintln(graph.report())
         return 1
     }
-    var cmd = Cli.new("gmodu-shop", "0.7.0", "gmodu reference modular monolith")
+    var cmd = Cli.new("gmodu-shop", "0.8.0", "gmodu reference modular monolith")
     cmd.opt("port", "p", "8080", "Listen TCP port")
     cmd.flag("self-test", "t", "Run built-in HTTP self-test and exit")
     let _ = cmd.parse()

@@ -59,3 +59,9 @@ gmodu policy check bundle.json    # 验签失败返回退出码 1
 ## 8. 采样与密钥来源
 
 `api.sampling.SamplingPolicy` 提供 `always_on` / `always_off` / `trace_id_ratio`（FNV-1a 千分比）与有界 `max_traces`，`shop_api` 在写 `TraceLog` 前执行采样门禁。`ai.kms.KmsProvider` 从环境变量或密封清单加载密钥并按 `core.secret` 准入，`stats_json` 仅输出 `kind`/`source`/`active_kid`/`loaded`/`rejected`，绝不泄漏密钥明文（外部云 KMS/HSM 网络后端仍属 P3-d）。
+
+## 9. 契约摘要与静态治理门禁
+
+`gmodu context <dir> --module <name> [--format json|compact]` 抽取模块的公开文件、函数签名、类型、路由与依赖，不输出私有函数和实现体，可直接作为 Agent 的模块边界上下文；`gmodu explain-rule <id | --list>` 给出每条门禁规则的触发条件、正反例、豁免语法与修复建议。
+
+`cli.audit_rules` 将 fail-closed 原则延伸到静态审计：b32 阻断缺租户谓词的按 id SQL（框架 `gmodu_*` 元数据表豁免，支持 `// audit: ignore b32` 与 `// tenant: global`），b33 提醒硬编码默认租户回落、b34 提醒 JWT 路由缺显式 permission、b35 提醒响应 JSON 暴露敏感实体字段；三者作为 advisory 输出但不阻断既有构建。`gmodu ci --json` 汇总 6 道门禁的通过状态并将失败日志限制在 40 行内。
