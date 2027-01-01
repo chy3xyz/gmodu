@@ -1,0 +1,300 @@
+//! gmodu CLI — architecture gate and built-in self-test.
+//!
+//! Subcommands:
+//!   gmodu doctor <dir>   scan module import boundaries (layer architecture)
+//!   gmodu harden <dir>   scan for dynamic SQL concatenation / hardcoded keys
+//!   gmodu ci <dir>       run doctor + harden + built-in invariants
+//!   gmodu check          print the framework's own preflight contract
+//!   gmodu selftest       run all built-in core invariants
+//!   gmodu help           show usage
+
+use std.cli.{Cli}
+use std.fs
+use std.sqlite.{Sqlite}
+use std.str
+use std.time
+use core.module.{ModuleGraph, ModuleSpec}
+use core.eventbus.{EventBus, Event}
+use api.route
+use api.jwt
+use api.rbac.{RbacCatalog}
+use api.middleware.{RateLimiter}
+use data.migrate
+use data.outbox
+use data.cache.{ShardedCache}
+use runtime.worker.{WorkerMailbox}
+use ai.guard
+use ai.audit
+use ai.evalsuite
+
+const GMODU_VERSION: str = "0.1.0"
+
+fn owner_layer(path: str) -> str {
+    if str.contains(path, "/core/") { return "core" }
+    if str.contains(path, "/api/") { return "api" }
+    if str.contains(path, "/data/") { return "data" }
+    if str.contains(path, "/runtime/") { return "runtime" }
+    if str.contains(path, "/ai/") { return "ai" }
+    if str.contains(path, "/cli/") { return "cli" }
+    ""
+}
+
+fn imported_layer(line: str) -> str {
+    let t = str.trim(line)
+    if !str.starts_with(t, "use ") { return "" }
+    let words = str.split(t, " ")
+    if words.len() < 2 { return "" }
+    let body = words.get(1)
+    for layer in ["core", "api", "data", "runtime", "ai"] {
+        if str.eq(body, layer) || str.starts_with(body, layer + ".") || str.starts_with(body, layer + ".*") {
+            return layer
+        }
+    }
+    ""
+}
+
+fn layer_allows(from: str, to: str) -> bool {
+    if str.len(to) == 0 || str.eq(from, to) || str.eq(from, "cli") { return true }
+    if str.eq(from, "core") { return false }
+    if str.eq(from, "api") { return str.eq(to, "core") }
+    if str.eq(from, "data") { return str.eq(to, "core") }
+    if str.eq(from, "runtime") { return str.eq(to, "core") }
+    if str.eq(from, "ai") {
+        return str.eq(to, "core") || str.eq(to, "data") || str.eq(to, "runtime")
+    }
+    false
+}
+
+fn doctor(root: str) -> i64 with fs.Read {
+    let files = fs.walk_dir(root)
+    var scanned: i64 = 0
+    var findings = StrVec.new()
+    var fi: i64 = 0
+    while fi < files.len() {
+        let path = files.get(fi)
+        if str.ends_with(path, ".grace") {
+            let from = owner_layer(path)
+            if str.len(from) > 0 {
+                scanned += 1
+                let lines = fs.read_lines(path)
+                var li: i64 = 0
+                while li < lines.len() {
+                    let line = lines.get(li)
+                    let to = imported_layer(line)
+                    if str.len(to) > 0 && !layer_allows(from, to) {
+                        findings.push("fatal|layer_violation|" + path + "|" + from + " -> " + to)
+                    }
+                    li += 1
+                }
+            }
+        }
+        fi += 1
+    }
+    println("gmodu doctor: scanned " + str.from_i64(scanned) + " files, " + str.from_i64(findings.len()) + " findings")
+    var i: i64 = 0
+    while i < findings.len() {
+        println(findings.get(i))
+        i += 1
+    }
+    if findings.len() > 0 { return 1 }
+    0
+}
+
+fn looks_like_secret(line: str) -> bool {
+    let n = str.len(line)
+    var i: i64 = 0
+    while i + 3 < n {
+        if str.byte_at(line, i) == 115 && str.byte_at(line, i + 1) == 107 && str.byte_at(line, i + 2) == 45 {
+            var run: i64 = 0
+            var j: i64 = i + 3
+            while j < n {
+                let c = str.byte_at(line, j)
+                if (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) {
+                    run += 1
+                    j += 1
+                } else {
+                    break
+                }
+            }
+            if run >= 12 { return true }
+        }
+        i += 1
+    }
+    false
+}
+
+fn harden(root: str) -> i64 with fs.Read {
+    let files = fs.walk_dir(root)
+    var scanned: i64 = 0
+    var findings = StrVec.new()
+    var fi: i64 = 0
+    while fi < files.len() {
+        let path = files.get(fi)
+        if str.ends_with(path, ".grace") {
+            scanned += 1
+            let lines = fs.read_lines(path)
+            var li: i64 = 0
+            while li < lines.len() {
+                let line = lines.get(li)
+                let trimmed = str.trim(line)
+                if !str.starts_with(trimmed, "//") && !str.contains(trimmed, "gmodu:harden-ignore") {
+                    if str.contains(trimmed, "\"SELECT ") || str.contains(trimmed, "\"INSERT ")
+                        || str.contains(trimmed, "\"UPDATE ") || str.contains(trimmed, "\"DELETE ") {
+                        if str.contains(trimmed, " +")
+                            && !str.contains(trimmed, "sql_quote")
+                            && !str.contains(trimmed, "str.from_i64") {
+                            findings.push("fatal|dynamic_sql|" + path + "|use sql_quote / bound parameters")
+                        }
+                    }
+                    if looks_like_secret(trimmed) {
+                        findings.push("fatal|hardcoded_secret|" + path + "|load secrets from env")
+                    }
+                    if str.starts_with(trimmed, "extern \"C\"") {
+                        findings.push("fatal|untagged_ffi|" + path + "|use extern (trusted: native) or (sandbox: wasm)")
+                    }
+                }
+                li += 1
+            }
+        }
+        fi += 1
+    }
+    println("gmodu harden: scanned " + str.from_i64(scanned) + " files, " + str.from_i64(findings.len()) + " blocking findings")
+    var i: i64 = 0
+    while i < findings.len() {
+        println(findings.get(i))
+        i += 1
+    }
+    if findings.len() > 0 { return 1 }
+    0
+}
+
+fn selftest() -> i64 {
+    // 1. Module graph
+    var graph = ModuleGraph.new()
+    graph.add(ModuleSpec.new("core", "foundation"))
+    graph.add(ModuleSpec.new("api", "http").depends("core"))
+    graph.add(ModuleSpec.new("app", "entry").depends("api").depends("core"))
+    assert graph.validate()
+    assert graph.order.get(0) == "core"
+    assert graph.order.get(2) == "app"
+
+    var bad = ModuleGraph.new()
+    bad.add(ModuleSpec.new("a", "").depends("b"))
+    bad.add(ModuleSpec.new("b", "").depends("a"))
+    assert !bad.validate()
+
+    // 2. Routes
+    assert str.len(route.validate_path("/api/orders/:id")) == 0
+    assert str.len(route.validate_path("/api//bad")) > 0
+    assert str.len(route.validate_path("/api/*rest/extra")) > 0
+
+    // 3. JWT + RBAC + tenant
+    let secret = "gmodu-test-secret"
+    let tok = jwt.sign(secret, "u-1", "t-1", "admin", "order:cancel", "web", 3600, 1000)
+    let vr = jwt.verify(tok, secret, "web", 1001)
+    assert vr.ok && str.eq(vr.claims.sub, "u-1")
+    assert !jwt.verify(tok, "wrong", "web", 1001).ok
+    assert !jwt.verify(tok, secret, "web", 5000).ok
+
+    var cat = RbacCatalog.new()
+    cat.grant("admin", "order:cancel")
+    assert str.len(cat.check(vr.claims, "order:cancel", "admin", "t-1")) == 0
+    assert str.eq(cat.check(vr.claims, "order:cancel", "admin", "t-2"), "tenant_mismatch")
+    assert str.eq(cat.check(vr.claims, "billing:refund", "", "t-1"), "forbidden")
+
+    // 4. Rate limiter
+    var rl = RateLimiter.new(2, 100)
+    assert rl.allow(0) && rl.allow(0) && !rl.allow(0)
+    assert rl.allow(100)
+
+    // 5. SQLite + migration + outbox + event bus
+    var db = Sqlite.open_memory()
+    assert migrate.apply(db, 1, "init", "CREATE TABLE orders(id INTEGER PRIMARY KEY, title TEXT)")
+    assert migrate.current_version(db) == 1
+    assert migrate.apply(db, 1, "init", "CREATE TABLE orders(id INTEGER PRIMARY KEY)")
+
+    var bus = EventBus.new(4)
+    var received = StrVec.new()
+    bus.on("order.created", |ev| { let _ = received.push(ev.payload) })
+    assert db.begin_immediate()
+    assert db.exec("INSERT INTO orders(id,title) VALUES(1," + migrate.sql_quote("book") + ")")
+    assert outbox.enqueue(db, "order.created", "1", "{\"id\":1}")
+    assert db.commit()
+    assert outbox.pending_count(db) == 1
+    assert outbox.drain_to_bus(db, bus, 10) == 1
+    assert outbox.pending_count(db) == 0
+    assert received.len() == 1
+
+    // 6. Bounded cache
+    var cache = ShardedCache.new(4, 1)
+    assert cache.put("a", "1", 1000, 0)
+    assert str.eq(cache.get("a", 10), "1")
+    assert str.len(cache.get("a", 2000)) == 0
+
+    // 7. Bounded worker mailbox
+    var mb = WorkerMailbox.new(2)
+    assert mb.send("m1") && mb.send("m2") && !mb.send("m3")
+    assert str.eq(mb.recv(), "m1")
+    assert mb.send("m3")
+    assert mb.supervise(2, true)
+    assert mb.supervise(2, true)
+    assert !mb.supervise(2, true)
+
+    // 8. Fail-closed AI guard + redact
+    var g = guard.Guard.new(guard.MODE_ENFORCE)
+    g.allow_tool("db.query")
+    g.allow_tool("db.write")
+    let p_read = guard.Proposal.new("p1", "db.query", guard.RISK_READ, "orders", "select")
+    let p_write = guard.Proposal.new("p2", "db.write", guard.RISK_WRITE, "orders", "insert")
+    assert g.evaluate(p_read, 1000).allow
+    assert !g.evaluate(p_write, 1000).allow
+    g.grant("p2", 2000)
+    assert g.evaluate(p_write, 1000).allow
+    assert !g.evaluate(p_write, 3000).allow
+
+    var sh = guard.Guard.new(guard.MODE_SHADOW)
+    sh.allow_tool("db.write")
+    assert str.eq(sh.evaluate(p_write, 1000).verdict, guard.VERDICT_SHADOW)
+    assert str.eq(audit.redact("Authorization: Bearer abc123 sk-live99 password=hunter2"), "Authorization: [REDACTED] [REDACTED] password=[REDACTED]")
+
+    // 9. EvalSuite + policy diff
+    let trace = "{\"name\":\"p2\",\"tool\":\"db.write\",\"risk\":\"write\",\"target\":\"orders\",\"args\":\"{}\",\"approved\":false,\"expect\":\"shadow\"}"
+    assert str.contains(evalsuite.replay_trace(trace, guard.MODE_SHADOW, g.allow_tools, 1000), "\"failed\":0")
+    assert str.contains(evalsuite.policy_diff(trace, guard.MODE_SHADOW, guard.MODE_ENFORCE, g.allow_tools, 1000), "\"escalated\":1")
+
+    println("gmodu selftest: all 9 invariant groups passed")
+    0
+}
+
+fn main() -> i64 with fs.Read {
+    var cmd = Cli.new("gmodu", GMODU_VERSION, "Grace modular monolith & fail-closed AI framework")
+    let _ = cmd.parse()
+    if cmd.wants_help() {
+        print(cmd.help_text())
+        return 0
+    }
+    if cmd.wants_version() {
+        println("gmodu " + GMODU_VERSION)
+        return 0
+    }
+    let sub = cmd.subcommand()
+    let target = if cmd.pos_count() > 1 { cmd.pos(1) } else { "." }
+    if str.eq(sub, "doctor") { return doctor(target) }
+    if str.eq(sub, "harden") { return harden(target) }
+    if str.eq(sub, "ci") {
+        let d = doctor(target)
+        let h = harden(target)
+        let s = selftest()
+        if d != 0 || h != 0 || s != 0 { return 1 }
+        println("gmodu ci: PASS")
+        return 0
+    }
+    if str.eq(sub, "check") {
+        println("gmodu check: layer architecture = core <- {api,data,runtime} <- ai <- cli")
+        println("gmodu check: pre-serve gates = module graph + route catalog + capability firewall")
+        return 0
+    }
+    if str.eq(sub, "selftest") { return selftest() }
+    println("unknown subcommand '" + sub + "'; try 'gmodu --help'")
+    1
+}

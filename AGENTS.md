@@ -1,0 +1,47 @@
+# gmodu — AI Agent Guide
+
+> 面向 AI 编码助手的权威入口。写代码前先读「文档地图」与「工程 DO / DON'T」。
+
+## 文档地图
+
+| 任务 | 先读 |
+|---|---|
+| 架构、分层与 zmodu 对照 | `docs/ARCHITECTURE.md` |
+| 新路由、鉴权与 RBAC | `docs/ROUTE_TABLE.md` |
+| AI Guard、审批、审计与回放 | `docs/FAIL_CLOSED_AI.md` |
+| 编码规范与门禁 | 本文 + `tools/ci_check.sh` |
+| 完整示例 | `examples/shop_api.grace` |
+
+## 分层依赖矩阵（由 `gmodu doctor` 强制）
+
+| 层 | 允许导入 |
+|---|---|
+| `core` | `core`（禁止导入任何上层） |
+| `api` | `core`, `api` |
+| `data` | `core`, `data` |
+| `runtime` | `core`, `runtime` |
+| `ai` | `core`, `data`, `runtime`, `ai` |
+| `cli` / `examples` | 全部 |
+
+## 工程 DO / DON'T
+
+| DO | DON'T |
+|----|-------|
+| 所有 `RouteSpec` 走 `Router.validate()` 预检后再 `install` | 绕过路由器直接 `HttpServer.get` 注册需鉴权路由 |
+| 敏感写操作经 `ai.Guard` + 过期审批 + `AuditLog` | 在 handler 内自行 `if role == "admin"` 放行而不走 RBAC 目录 |
+| SQL 值用 `data.migrate.sql_quote` 或参数化绑定 | 字符串拼接外部输入构造 SQL（`gmodu harden` 阻断） |
+| 邮箱/日志/审计写满时返回失败并计数 | 静默丢弃事件或允许无界队列增长 |
+| `take` 转移含 RAII handle 的 struct（如 `ModuleGraph`） | 把 `Vec`/`StrVec`/`Dict` 容器按值嵌入多个 struct 并重复 drop |
+| 密钥从 `sys.env("GMODU_SECRET")` 读取 | 源码硬编码 `sk-` 类密钥（`gmodu harden` 阻断） |
+| 纯函数默认无 `with` 能力；I/O 显式声明 `with fs.Read` | 隐式依赖环境能力（编译报 `unhandled_effect`） |
+| 每个新特性补 `tests/*.grace` 回归 | 只靠手动跑示例验证 |
+
+## 验证命令
+
+```sh
+GRACE_BIN=../grace/build/grace ./tools/ci_check.sh
+$GRACE_BIN run src/cli/gmodu.grace -- ci .
+$GRACE_BIN run examples/shop_api.grace -- --self-test
+```
+
+`ci` 返回非 0 即禁止提交/合并。

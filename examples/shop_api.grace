@@ -1,0 +1,263 @@
+// examples/shop_api.grace — gmodu reference application.
+//
+// Demonstrates the full zmodu-equivalent core loop in Grace:
+//   ModuleGraph preflight -> declarative RouteSpec table -> JWT/RBAC/tenant gate
+//   -> SQLite + transactional Outbox -> bounded EventBus/Worker
+//   -> Fail-Closed AI Guard + redacted AuditLog + deterministic EvalSuite.
+//
+//   grace run examples/shop_api.grace -- --self-test
+//   grace run examples/shop_api.grace -- --port 8080
+
+use std.str
+use std.sys
+use std.time
+use std.sqlite.{Sqlite}
+use std.http
+use std.http.{HttpServer, Request, Response}
+use std.cli.{Cli}
+use std.json.{JsonBuilder, JsonDoc}
+use core.module.{ModuleGraph, ModuleSpec}
+use core.eventbus.{EventBus, Event}
+use api.route.{RouteSpec, RouteMeta, AUTH_PUBLIC, openapi_json}
+use api.router.{Router}
+use api.jwt
+use api.rbac.{RbacCatalog}
+use api.middleware.{RateLimiter}
+use data.migrate
+use data.outbox
+use runtime.worker.{WorkerMailbox}
+use ai.guard
+use ai.audit
+use ai.evalsuite
+
+static mut g_db: Sqlite = 0
+static mut g_bus: EventBus = 0
+static mut g_worker: WorkerMailbox = 0
+static mut g_catalog: RbacCatalog = 0
+static mut g_limiter: RateLimiter = 0
+static mut g_guard: guard.Guard = 0
+static mut g_audit: audit.AuditLog = 0
+static mut g_secret: str = ""
+static mut g_events: StrVec = 0
+
+fn on_order_created(ev: Event) {
+    g_events.push(ev.key + ":" + ev.payload)
+}
+
+fn build_graph() -> ModuleGraph {
+    var g = ModuleGraph.new()
+    g.add(ModuleSpec.new("core", "problem details, module graph, event bus"))
+    g.add(ModuleSpec.new("auth", "HS256 JWT, RBAC, tenant isolation").depends("core"))
+    g.add(ModuleSpec.new("orders", "order domain + transactional outbox").depends("core").depends("auth"))
+    g.add(ModuleSpec.new("billing", "billing ledger").depends("core").depends("orders"))
+    g.add(ModuleSpec.new("ai-agent", "fail-closed agent guard").depends("core").depends("orders"))
+    g
+}
+
+fn store_init() {
+    // Example-only default; production deployments must set GMODU_SECRET.
+    g_secret = sys.env("GMODU_SECRET") ?? "example-only-dev-secret-change-me"
+    g_db = Sqlite.open_memory()
+    assert migrate.apply(g_db, 1, "orders_init",
+        "CREATE TABLE orders(id INTEGER PRIMARY KEY AUTOINCREMENT, tenant TEXT NOT NULL, title TEXT NOT NULL)")
+    g_bus = EventBus.new(64)
+    g_bus.on("order.created", on_order_created)
+    g_worker = WorkerMailbox.new(16)
+    g_catalog = RbacCatalog.new()
+    g_catalog.grant("admin", "order:read|order:write|order:cancel|ai:propose")
+    g_catalog.grant("member", "order:read|order:write")
+    g_catalog.portal("web", "admin|member")
+    g_catalog.portal("ops", "admin")
+    g_limiter = RateLimiter.new(1000, 100)
+    g_guard = guard.Guard.new(guard.MODE_SHADOW)
+    g_guard.allow_tool("db.read")
+    g_guard.allow_tool("orders.cancel")
+    g_audit = audit.AuditLog.new(128)
+    g_events = StrVec.new()
+}
+
+fn h_health(_req: Request) -> Response {
+    Response.json("{\"status\":\"ok\",\"service\":\"gmodu-shop\"}")
+}
+
+fn h_openapi(_req: Request) -> Response {
+    Response.json(openapi_json("gmodu-shop", g_routes_for_spec()))
+}
+
+fn h_login(req: Request) -> Response {
+    let doc = req.json()
+    if !doc.is_valid() { return Response.json(400, "{\"error\":\"invalid JSON\"}") }
+    let tenant = doc.get_str("tenant")
+    let role = doc.get_str("role")
+    if str.len(tenant) == 0 || str.len(role) == 0 {
+        return Response.json(422, "{\"error\":\"tenant and role required\"}")
+    }
+    let perms = if str.eq(role, "admin") { "order:read|order:write|order:cancel|ai:propose" } else { "order:read|order:write" }
+    let tok = jwt.sign(g_secret, "user-" + role, tenant, role, perms, "web", 3600, time.unix_sec())
+    var jb = JsonBuilder.new()
+    jb.begin_obj()
+    jb.kv_str("token", tok)
+    jb.kv_str("tenant", tenant)
+    jb.end_obj()
+    Response.json(200, jb.finish())
+}
+
+fn h_create_order(req: Request) -> Response {
+    let doc = req.json()
+    if !doc.is_valid() { return Response.json(400, "{\"error\":\"invalid JSON\"}") }
+    let title = str.trim(doc.get_str("title"))
+    let tenant = req.header("X-Gmodu-Tenant")
+    if str.len(title) == 0 { return Response.json(422, "{\"error\":\"title required\"}") }
+    let ins = "INSERT INTO orders(tenant,title) VALUES(" + migrate.sql_quote(tenant) + "," + migrate.sql_quote(title) + ")"
+    if !g_db.begin_immediate() { return Response.json(500, "{\"error\":\"tx begin\"}") }
+    if !g_db.exec(ins) {
+        let _ = g_db.rollback()
+        return Response.json(500, "{\"error\":\"insert failed\"}")
+    }
+    let id = g_db.last_insert_rowid()
+    if !outbox.enqueue(g_db, "order.created", str.from_i64(id), "{\"id\":" + str.from_i64(id) + "}") {
+        let _ = g_db.rollback()
+        return Response.json(500, "{\"error\":\"outbox enqueue\"}")
+    }
+    if !g_db.commit() { return Response.json(500, "{\"error\":\"commit\"}") }
+    let delivered = outbox.drain_to_bus(g_db, g_bus, 8)
+    let _ = g_worker.send("order:" + str.from_i64(id))
+    var jb = JsonBuilder.new()
+    jb.begin_obj()
+    jb.kv_i64("id", id)
+    jb.kv_str("title", title)
+    jb.kv_i64("outbox_delivered", delivered)
+    jb.end_obj()
+    Response.json(201, jb.finish())
+}
+
+fn h_get_order(req: Request) -> Response {
+    let id = str.parse_i64_or(req.param("id"), -1)
+    if id <= 0 { return Response.json(400, "{\"error\":\"invalid id\"}") }
+    let tenant = req.header("X-Gmodu-Tenant")
+    let q = "SELECT id,tenant,title FROM orders WHERE id = " + str.from_i64(id)
+    let rows = g_db.query(q)
+    if rows.len() == 0 || !str.eq(rows.str(0, 1), tenant) {
+        return Response.json(404, "{\"error\":\"order not found\"}")
+    }
+    var jb = JsonBuilder.new()
+    jb.begin_obj()
+    jb.kv_i64("id", rows.i64(0, 0))
+    jb.kv_str("tenant", rows.str(0, 1))
+    jb.kv_str("title", rows.str(0, 2))
+    jb.end_obj()
+    Response.json(200, jb.finish())
+}
+
+fn h_ai_propose(req: Request) -> Response {
+    let doc = req.json()
+    let pid = doc.get_str("id")
+    let tool = doc.get_str("tool")
+    let risk = doc.get_str("risk")
+    let d = g_guard.evaluate_str(pid, tool, risk, "orders", "{}", time.unix_sec())
+    let _ = g_audit.append(audit.AuditEntry.new(time.unix_sec(), "agent", tool, d.verdict, pid))
+    var jb = JsonBuilder.new()
+    jb.begin_obj()
+    jb.kv_str("verdict", d.verdict)
+    jb.kv_str("code", d.code)
+    jb.kv_str("actor", audit.redact(req.header("Authorization")))
+    jb.end_obj()
+    if str.eq(d.verdict, guard.VERDICT_ALLOW) { return Response.json(200, jb.finish()) }
+    if str.eq(d.verdict, guard.VERDICT_SHADOW) { return Response.json(202, jb.finish()) }
+    Response.json(403, jb.finish())
+}
+
+fn build_routes() -> Vec[RouteSpec] {
+    var routes = Vec[RouteSpec].new()
+    routes.push(RouteSpec.new("GET", "/health", h_health, RouteMeta.new().public().with_summary("health probe")))
+    routes.push(RouteSpec.new("GET", "/openapi.json", h_openapi, RouteMeta.new().public().with_summary("OpenAPI catalog")))
+    routes.push(RouteSpec.new("POST", "/auth/login", h_login, RouteMeta.new().public().with_summary("issue HS256 JWT")))
+    routes.push(RouteSpec.new("GET", "/orders/:id", h_get_order, RouteMeta.new().with_permission("order:read").with_summary("read order")))
+    routes.push(RouteSpec.new("POST", "/orders", h_create_order, RouteMeta.new().with_permission("order:write").with_summary("create order + outbox")))
+    routes.push(RouteSpec.new("POST", "/ai/propose", h_ai_propose, RouteMeta.new().with_permission("ai:propose").with_summary("fail-closed AI proposal")))
+    routes
+}
+
+fn g_routes_for_spec() -> Vec[RouteSpec] {
+    build_routes()
+}
+
+fn build_server() -> HttpServer {
+    var srv = HttpServer.new()
+    var router = Router.new(g_secret, "web", g_catalog, g_limiter, 65536)
+    var routes = build_routes()
+    var i: i64 = 0
+    while i < routes.len() {
+        router.mount(routes[i])
+        i += 1
+    }
+    if !router.install(srv) {
+        eprintln("gmodu: refusing to start with invalid route catalog")
+        sys.exit(1)
+    }
+    srv
+}
+
+fn self_test() -> i64 {
+    var srv = build_server()
+    let port = srv.start_bg(0)
+    assert port > 0
+    defer { srv.stop() }
+    let base = "http://127.0.0.1:" + str.from_i64(port)
+
+    assert http.get(base + "/health").status() == 200
+    assert http.get(base + "/openapi.json").json().get_str("openapi") == "3.0.3"
+
+    let no_auth = http.post_json(base + "/orders", "{\"title\":\"no token\"}")
+    assert no_auth.status() == 401
+    assert no_auth.json().get_str("code") == "unauthenticated"
+
+    let login = http.post_json(base + "/auth/login", "{\"tenant\":\"t1\",\"role\":\"member\"}")
+    assert login.status() == 200
+    let token = login.json().get_str("token")
+    assert str.len(token) > 20
+
+    let hdrs = "Authorization: Bearer " + token + "\r\nX-Gmodu-Tenant: t1"
+    let created = http.request("POST", base + "/orders", "{\"title\":\"Widget\"}", "application/json", hdrs)
+    assert created.status() == 201
+    assert created.json().get_i64("outbox_delivered") == 1
+    let id = created.json().get_i64("id")
+    assert g_events.len() == 1
+
+    let got = http.request("GET", base + "/orders/" + str.from_i64(id), "", "", hdrs)
+    assert got.status() == 200
+    assert got.json().get_str("title") == "Widget"
+
+    let bad_tenant = "Authorization: Bearer " + token + "\r\nX-Gmodu-Tenant: t2"
+    let denied = http.request("GET", base + "/orders/" + str.from_i64(id), "", "", bad_tenant)
+    assert denied.status() == 403
+    assert denied.json().get_str("code") == "tenant_mismatch"
+
+    let admin_login = http.post_json(base + "/auth/login", "{\"tenant\":\"t1\",\"role\":\"admin\"}")
+    assert admin_login.status() == 200
+    let admin_hdrs = "Authorization: Bearer " + admin_login.json().get_str("token") + "\r\nX-Gmodu-Tenant: t1"
+    let ai = http.request("POST", base + "/ai/propose", "{\"id\":\"p-1\",\"tool\":\"orders.cancel\",\"risk\":\"destructive\"}", "application/json", admin_hdrs)
+    assert ai.status() == 202
+    assert ai.json().get_str("code") == "ai_shadow_would_execute"
+
+    println("gmodu shop_api self-test passed: auth/RBAC/tenant/outbox/AI guard verified on port $port")
+    0
+}
+
+fn main() -> i64 {
+    var graph = build_graph()
+    if !graph.validate() {
+        eprintln(graph.report())
+        return 1
+    }
+    store_init()
+    var cmd = Cli.new("gmodu-shop", "0.1.0", "gmodu reference modular monolith")
+    cmd.opt("port", "p", "8080", "Listen TCP port")
+    cmd.flag("self-test", "t", "Run built-in HTTP self-test and exit")
+    let _ = cmd.parse()
+    if cmd.has("self-test") { return self_test() }
+    let port = cmd.get_i64("port", 8080)
+    var srv = build_server()
+    println("gmodu shop_api listening on 127.0.0.1:$port (modules: " + graph.order.join(",") + ")")
+    srv.listen(port)
+}

@@ -1,0 +1,23 @@
+name: ci
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+jobs:
+  gmodu:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Grace v0.5.3 compiler
+        run: |
+          git clone --depth 1 --branch v0.5.3 https://github.com/egoist/grace.git ../grace
+          sh ../grace/bootstrap/build.sh
+      - name: Run gmodu CI gate
+        env:
+          GRACE_BIN: ../grace/build/grace
+        run: sh tools/ci_check.sh

@@ -1,0 +1,6 @@
+build/
+.gcache/
+*.gfast
+*.gexe
+*.gcheck
+.DS_Store
