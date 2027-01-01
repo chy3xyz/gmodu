@@ -26,6 +26,9 @@ use api.rbac.{RbacCatalog}
 use api.middleware.{RateLimiter}
 use api.metrics
 use api.tracing
+use api.schema
+use api.grpc
+use api.otlp_export
 use data.migrate
 use data.outbox
 use data.singleflight
@@ -34,7 +37,10 @@ use runtime.worker.{WorkerMailbox}
 use runtime.supervisor
 use runtime.hotbus
 use runtime.pool
+use runtime.cluster
+use runtime.dlock
 use ai.guard
+use ai.policy_bundle
 use ai.audit
 use ai.evalsuite
 
@@ -54,6 +60,10 @@ static mut g_policy: retry.RetryPolicy = 0
 static mut g_sup: supervisor.Supervisor = 0
 static mut g_hot: hotbus.HotBus = 0
 static mut g_pool: pool.WorkerPool = 0
+static mut g_cluster: cluster.ClusterView = 0
+static mut g_locks: dlock.LockManager = 0
+static mut g_policy_ok: bool = false
+static mut g_policy_mode: str = ""
 
 fn on_order_created(ev: Event) {
     g_events.push(ev.key + ":" + ev.payload)
@@ -84,9 +94,29 @@ fn store_init() {
     g_catalog.portal("web", "admin|member")
     g_catalog.portal("ops", "admin")
     g_limiter = RateLimiter.new(1000, 100)
-    g_guard = guard.Guard.new(guard.MODE_SHADOW)
+    var seed = Bytes.new()
+    var si: i64 = 0
+    while si < 32 { seed.push(si + 1); si += 1 }
+    let pol = policy_bundle.Policy {
+        mode: guard.MODE_SHADOW,
+        allow_tools: "db.read|orders.cancel",
+        max_risk: "destructive",
+        expires_at: 4102444800,
+    }
+    let signed = policy_bundle.sign_policy(pol, seed)
+    assert policy_bundle.verify_policy(policy_bundle.from_bundle_json(policy_bundle.to_bundle_json(signed)))
+    g_policy_ok = true
+    let pmode = signed.policy.mode
+    g_policy_mode = pmode
+    g_guard = guard.Guard.new(pmode)
     g_guard.allow_tool("db.read")
     g_guard.allow_tool("orders.cancel")
+    g_cluster = cluster.ClusterView.new("node-local")
+    g_cluster.add(cluster.Member.new("node-local", "127.0.0.1:8080", 10))
+    g_cluster.add(cluster.Member.new("node-replica", "127.0.0.1:8081", 20))
+    g_cluster.bump_epoch()
+    g_locks = dlock.LockManager.new(16)
+    let _ = g_locks.acquire("orders-ledger", "shop-api", 60000, time.unix_ms())
     g_audit = audit.AuditLog.new(128)
     g_events = StrVec.new()
     g_registry = metrics.Registry.new(32)
@@ -114,9 +144,17 @@ fn h_traces(_req: Request) -> Response {
     Response.json(200, g_traces.otlp_json())
 }
 
+fn h_otlp_grpc(_req: Request) -> Response {
+    Response.bytes(200, grpc.GRPC_CONTENT_TYPE, otlp_export.export_frame(g_traces))
+}
+
 fn h_runtime(_req: Request) -> Response {
     var jb = JsonBuilder.new()
     jb.begin_obj()
+    jb.kv_bool("policy_ok", g_policy_ok)
+    jb.kv_str("policy_mode", g_policy_mode)
+    jb.kv_raw("cluster", g_cluster.stats_json())
+    jb.kv_raw("locks", g_locks.stats_json())
     jb.kv_raw("supervisor", g_sup.stats_json())
     jb.kv_raw("hotbus", g_hot.stats_json())
     jb.kv_raw("pool", g_pool.stats_json())
@@ -226,15 +264,20 @@ fn h_ai_propose(req: Request) -> Response {
 }
 
 fn build_routes() -> Vec[RouteSpec] {
+    var order_schema = schema.SchemaBuilder.new(4)
+    let _ = order_schema.string("title", "order title", true)
+    let _ = order_schema.integer("qty", "quantity", false)
+    let schema_json = order_schema.finish()
     var routes = Vec[RouteSpec].new()
     routes.push(RouteSpec.new("GET", "/health", h_health, RouteMeta.new().public().with_summary("health probe")))
     routes.push(RouteSpec.new("GET", "/openapi.json", h_openapi, RouteMeta.new().public().with_summary("OpenAPI catalog")))
     routes.push(RouteSpec.new("GET", "/metrics", h_metrics, RouteMeta.new().public().with_summary("Prometheus metrics")))
     routes.push(RouteSpec.new("POST", "/auth/login", h_login, RouteMeta.new().public().with_summary("issue HS256 JWT")))
     routes.push(RouteSpec.new("GET", "/orders/:id", h_get_order, RouteMeta.new().with_permission("order:read").with_summary("read order")))
-    routes.push(RouteSpec.new("POST", "/orders", h_create_order, RouteMeta.new().with_permission("order:write").with_summary("create order + outbox").with_request_body("{\"type\":\"object\",\"required\":[\"title\"]}")))
+    routes.push(RouteSpec.new("POST", "/orders", h_create_order, RouteMeta.new().with_permission("order:write").with_summary("create order + outbox").with_request_body(schema_json)))
     routes.push(RouteSpec.new("GET", "/runtime", h_runtime, RouteMeta.new().with_permission("order:read").with_summary("swarm runtime stats")))
-    routes.push(RouteSpec.new("GET", "/traces", h_traces, RouteMeta.new().with_permission("order:read").with_summary("OTLP trace export")))
+    routes.push(RouteSpec.new("GET", "/traces", h_traces, RouteMeta.new().with_permission("order:read").with_summary("OTLP JSON trace export")))
+    routes.push(RouteSpec.new("POST", "/v1/traces", h_otlp_grpc, RouteMeta.new().with_permission("order:read").with_summary("OTLP/gRPC trace export")))
     routes.push(RouteSpec.new("POST", "/ai/propose", h_ai_propose, RouteMeta.new().with_permission("ai:propose").with_summary("fail-closed AI proposal")))
     routes
 }
@@ -307,10 +350,14 @@ fn self_test() -> i64 {
     assert m.status() == 200 && m.body().contains("gmodu_orders_created_total 1")
     let rt = http.request("GET", base + "/runtime", "", "", hdrs)
     assert rt.status() == 200 && rt.body().contains("one_for_one")
+    assert rt.body().contains("\"policy_ok\":true")
+    assert rt.body().contains("\"quorum\":2")
     let tr = http.request("GET", base + "/traces", "", "", admin_hdrs)
     assert tr.status() == 200 && tr.body().contains("resourceSpans")
+    let otlp = http.request("POST", base + "/v1/traces", "", "", admin_hdrs)
+    assert otlp.status() == 200 && str.contains(otlp.header("Content-Type"), grpc.GRPC_CONTENT_TYPE)
 
-    println("gmodu shop_api self-test passed: auth/RBAC/tenant/outbox/AI guard/metrics/OTLP verified on port $port")
+    println("gmodu shop_api self-test passed: auth/RBAC/tenant/outbox/AI guard/metrics/OTLP/policy/cluster verified on port $port")
     0
 }
 
@@ -321,7 +368,7 @@ fn main() -> i64 {
         return 1
     }
     store_init()
-    var cmd = Cli.new("gmodu-shop", "0.2.0", "gmodu reference modular monolith")
+    var cmd = Cli.new("gmodu-shop", "0.3.0", "gmodu reference modular monolith")
     cmd.opt("port", "p", "8080", "Listen TCP port")
     cmd.flag("self-test", "t", "Run built-in HTTP self-test and exit")
     let _ = cmd.parse()

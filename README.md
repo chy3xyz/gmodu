@@ -21,6 +21,10 @@ GMODU_SECRET='your-32-byte-secret' $GRACE_BIN run examples/shop_api.grace -- --p
 # 从 SQL schema 生成分层骨架（默认打印；--out 显式落盘）
 $GRACE_BIN run src/cli/gmodu.grace -- scaffold schema.sql --name shop --out ./out
 
+# 签发/校验 Ed25519 策略包（防篡改）
+$GRACE_BIN run src/cli/gmodu.grace -- policy demo
+$GRACE_BIN run src/cli/gmodu.grace -- policy check bundle.json
+
 # 全量测试
 ./tools/ci_check.sh
 ```
@@ -34,11 +38,11 @@ core  <-  { api, data, runtime }  <-  ai  <-  cli / examples
 | 层 | 模块 | 职责 |
 |---|---|---|
 | `core` | `module`, `app`, `problem`, `eventbus` | 模块图校验、拓扑序、pre-serve 门禁、RFC 7807 错误、有界事件日志 |
-| `api` | `route`, `router`, `middleware`, `jwt`, `rbac` | 声明式路由表、路径/冲突校验、HS256 JWT、多门户 RBAC、租户隔离、令牌桶限流、OpenAPI |
-| `data` | `migrate`, `outbox`, `cache` | 版本化 SQLite 迁移、事务性 Outbox、分片有界缓存（确定性 TTL 抖动） |
-| `runtime` | `worker`, `supervisor`, `hotbus`, `pool` | 有界邮箱（满时拒绝而非静默膨胀）、三种监督策略（`one_for_one` / `one_for_all` / `rest_for_one`）、有界 HotBus 扇出、独占状态 WorkerPool |
-| `ai` | `guard`, `audit`, `evalsuite` | 默认拒绝 Guard（`.enforce`/`.shadow`）、审批过期、脱敏审计、JSONL 回放与策略 Diff |
-| `cli` | `gmodu`, `scaffold` | `doctor` / `harden` / `ci` / `check` / `selftest` 门禁；`scaffold` 从 SQL 生成分层骨架 |
+| `api` | `route`, `router`, `middleware`, `jwt`, `rbac`, `metrics`, `tracing`, `schema`, `grpc`, `otlp_export` | 声明式路由表、OpenAPI+JSON Schema、JWT/RBAC/租户、令牌桶、Prometheus/OTLP、gRPC wire 编码 |
+| `data` | `migrate`, `outbox`, `cache`, `singleflight`, `retry`, `redis` | SQLite 迁移、事务性 Outbox+重试/死信、分片缓存、同 key 去重、RESP2 Redis 客户端与有界 Pipeline |
+| `runtime` | `worker`, `supervisor`, `hotbus`, `pool`, `cluster`, `dlock` | 有界邮箱、三种监督策略、HotBus、WorkerPool、ClusterView 读侧路由、租约分布式锁 |
+| `ai` | `guard`, `audit`, `evalsuite`, `policy_bundle` | 默认拒绝 Guard、审批过期、脱敏审计、JSONL 回放与策略 Diff、Ed25519 签名策略包 |
+| `cli` | `gmodu`, `scaffold` | `doctor` / `harden` / `ci` / `check` / `scaffold` / `policy` / `selftest` |
 
 ## 与 zmodu 核心能力对照
 
@@ -48,14 +52,17 @@ core  <-  { api, data, runtime }  <-  ai  <-  cli / examples
 | `ComptimeRouter`（路由表/鉴权元数据/OpenAPI） | `api.route` + `api.router` + 启动前 fail-closed 校验 | 已实现（预检门禁，非 Zig `inline for`） |
 | JWT + 多门户 RBAC + 多租户 | `api.jwt` + `api.rbac`（恒定时间验签、租户声明校验） | 已实现 |
 | HTTP/1.1 + HTTP/2 + TLS 1.3 + WS + SSE | 复用 `std.http` / `std.h2` / `std.tls` / `std.ws` / `std.sse` | 底座已具备，框架未额外封装 |
-| SQLx / ORM / Migration / Outbox | `std.sqlite` + `data.migrate` + `data.outbox` | 核心已实现（无 ORM / MySQL / Redis） |
+| SQLx / ORM / Migration / Outbox | `std.sqlite` + `data.migrate` + `data.outbox` | 核心已实现（无 ORM / MySQL） |
+| Redis RESP 客户端 | `data.redis`（GET/SET/DEL/INCR/PING + 有界 Pipeline） | 已实现（RESP2 编解码 + TCP） |
 | ShardedCache / Singleflight | `data.cache.ShardedCache` + `data.singleflight.Singleflight` | 核心已实现（TTL 抖动、满拒绝、同 key 去重） |
 | Outbox 重试与死信 | `data.retry.drain_with_policy`（指数退避 + `gmodu_dead_letter`） | 已实现 |
 | 有界邮箱 Worker / 监督树 | `runtime.worker` + `supervisor` + `hotbus` + `pool` | 已实现（有界邮箱、三种监督策略、Fanout、WorkerPool） |
 | Fail-Closed `ai.Guard` / EvalSuite / TraceLog | `ai.guard` + `ai.audit` + `ai.evalsuite` | 核心已实现 |
 | `scaffold` / `doctor` / `harden` / `ci` | `gmodu scaffold` / `doctor` / `harden` / `ci` | 已实现（SQL -> 分层模块与 AGENTS 骨架） |
 | Prometheus `/metrics` / OTLP JSON | `api.metrics.Registry` + `api.tracing.TraceLog` | 已实现（文本 exposition + OTLP JSON spans） |
-| gRPC / Redis / Raft / OTLP gRPC exporter | — | 未实现（见 `docs/ARCHITECTURE.md`） |
+| gRPC / OTLP wire 编码 | `api.grpc` + `api.otlp_export`（帧/Varint/Protobuf/`grpc-status` trailer） | wire 层已实现（未接完整 HTTP/2 服务端传输） |
+| ClusterView / 分布式锁 / 策略包 | `runtime.cluster` + `runtime.dlock` + `ai.policy_bundle` | 读侧路由 + Quorum + fencing token + Ed25519 策略验签 |
+| Raft 复制 / OTLP gRPC 服务端 / 策略审批持久化 | — | 未实现（见 `docs/ARCHITECTURE.md`） |
 
 ## 设计边界（诚实说明）
 

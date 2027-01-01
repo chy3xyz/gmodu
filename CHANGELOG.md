@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0 (2027-01-01)
+
+- **swarm P2 — 数据与协议**：`data.redis`（RESP2 编解码、GET/SET/DEL/INCR/PING、有界 Pipeline、4 KiB 读缓冲）、`api.grpc`（gRPC 帧、Varint、Protobuf 字段、`grpc-status` trailer）、`api.otlp_export`（ExportTraceServiceRequest wire + `/v1/traces`）、`api.schema`（有界 OpenAPI JSON Schema 构造器）。
+- **swarm P2 — 集群与安全**：`runtime.cluster.ClusterView`（确定性读侧路由、健康度、Quorum）、`runtime.dlock.LockManager`（单调递增 fencing token 租约锁、过期接管、防误删）、`ai.policy_bundle`（Ed25519 canonical 策略签名与篡改拒绝）。
+- **cli**：新增 `gmodu policy demo|check <bundle.json>`；`gmodu check` 输出 P1/P2 能力摘要；版本升 0.3.0。
+- **examples**：`shop_api` 由验签策略驱动 Guard，集成 ClusterView/dlock、OpenAPI Schema-builder 请求体、`/v1/traces` OTLP/gRPC wire 端点；`/runtime` 输出策略验签与集群 Quorum。
+- **tests**：新增 4 个测试文件，12 个文件共 59/59 用例通过；`doctor` 32 文件、`harden` 46 文件均 0 finding。
+
 ## 0.2.0 (2027-01-01)
 
 - **swarm P1 — data 韧性**：`data.singleflight`（同 key 在途去重 + 有界结果缓存）、`data.retry`（指数退避上限 + `drain_with_policy` + `gmodu_dead_letter` 死信表）。

@@ -7,6 +7,8 @@
 //!   gmodu check          print the framework's own preflight contract
 //!   gmodu scaffold <sql> [--name app] [--out dir]
 //!                        generate layered module skeleton from CREATE TABLE SQL
+//!   gmodu policy <bundle.json | demo>
+//!                        verify an Ed25519 signed policy bundle or run demo
 //!   gmodu selftest       run all built-in core invariants
 //!   gmodu help           show usage
 
@@ -29,8 +31,9 @@ use cli.scaffold.{ScaffoldPlan, parse_tables, render_module, render_agents_md}
 use ai.guard
 use ai.audit
 use ai.evalsuite
+use ai.policy_bundle
 
-const GMODU_VERSION: str = "0.2.0"
+const GMODU_VERSION: str = "0.3.0"
 
 fn owner_layer(path: str) -> str {
     if str.contains(path, "/core/") { return "core" }
@@ -310,6 +313,42 @@ fn scaffold_from_sql(sql_path: str, app_name: str, out_dir: str) -> i64 with fs.
     0
 }
 
+fn policy_demo() -> i64 {
+    var seed = Bytes.new()
+    var i: i64 = 0
+    while i < 32 {
+        seed.push(i + 1)
+        i += 1
+    }
+    let p = policy_bundle.Policy {
+        mode: guard.MODE_SHADOW,
+        allow_tools: "db.read|orders.cancel",
+        max_risk: "destructive",
+        expires_at: 4102444800,
+    }
+    let sp = policy_bundle.sign_policy(p, seed)
+    let text = policy_bundle.to_bundle_json(sp)
+    let parsed = policy_bundle.from_bundle_json(text)
+    if !policy_bundle.verify_policy(parsed) {
+        eprintln("gmodu policy demo: self-verification failed")
+        return 1
+    }
+    println(text)
+    println("gmodu policy demo: Ed25519 signature verified")
+    0
+}
+
+fn policy_check(path: str) -> i64 with fs.Read {
+    let text = fs.read_text(path)
+    let sp = policy_bundle.from_bundle_json(text)
+    if !policy_bundle.verify_policy(sp) {
+        eprintln("gmodu policy: INVALID or tampered bundle: " + path)
+        return 1
+    }
+    println("gmodu policy: VERIFIED mode=" + sp.policy.mode + " tools=" + sp.policy.allow_tools)
+    0
+}
+
 fn main() -> i64 with fs.Read + fs.Write {
     var cmd = Cli.new("gmodu", GMODU_VERSION, "Grace modular monolith & fail-closed AI framework")
     cmd.opt("name", "n", "app", "Application name for scaffold")
@@ -338,7 +377,8 @@ fn main() -> i64 with fs.Read + fs.Write {
     if str.eq(sub, "check") {
         println("gmodu check: layer architecture = core <- {api,data,runtime} <- ai <- cli")
         println("gmodu check: pre-serve gates = module graph + route catalog + capability firewall")
-        println("gmodu check: P1/P2 = singleflight + outbox retry/DLQ + supervisor/HotBus/pool + metrics/OTLP + scaffold")
+        println("gmodu check: P1 = singleflight + outbox retry/DLQ + supervisor/HotBus/pool + OpenAPI schema")
+        println("gmodu check: P2 = Redis RESP + ClusterView/dlock + Ed25519 policy bundle + gRPC/OTLP wire + scaffold")
         return 0
     }
     if str.eq(sub, "scaffold") {
@@ -348,6 +388,12 @@ fn main() -> i64 with fs.Read + fs.Write {
             return 1
         }
         return scaffold_from_sql(sql_path, cmd.get("name"), cmd.get("out"))
+    }
+    if str.eq(sub, "policy") {
+        let arg = if cmd.pos_count() > 1 { cmd.pos(1) } else { "demo" }
+        if str.eq(arg, "demo") { return policy_demo() }
+        let path = if str.eq(arg, "check") && cmd.pos_count() > 2 { cmd.pos(2) } else { arg }
+        return policy_check(path)
     }
     if str.eq(sub, "selftest") { return selftest() }
     println("unknown subcommand '" + sub + "'; try 'gmodu --help'")

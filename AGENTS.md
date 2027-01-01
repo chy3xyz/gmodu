@@ -33,6 +33,9 @@
 | 邮箱/日志/审计/HotBus/指标写满时返回失败并计数 | 静默丢弃事件或允许无界队列增长 |
 | 同 key 并发任务走 `Singleflight.begin/finish`；Outbox 重试走 `data.retry.drain_with_policy` | 重复计算在途请求或无限重试造成热点放大 |
 | 指标与 span 分别走 `api.metrics.Registry` 与 `api.tracing.TraceLog` | 在 handler 内手写无界全局日志数组 |
+| 策略配置以 `ai.policy_bundle` Ed25519 签名包分发并 `verify_policy` 后再驱动 Guard | 直接信任未签名的 mode/allow_tools 文本 |
+| 租约锁以 fencing token 校验有效性（`dlock.fence`），过期后重取新 token | 仅按 holder 名称判断锁归属 |
+| Redis 命令走有界 `pipeline`，响应帧经 `decode_frame` 校验 | 无上限缓冲或忽略错误帧 |
 | `take` 转移含 RAII handle 的 struct（如 `ModuleGraph`） | 把 `Vec`/`StrVec`/`Dict` 容器按值嵌入多个 struct 并重复 drop |
 | 密钥从 `sys.env("GMODU_SECRET")` 读取 | 源码硬编码 `sk-` 类密钥（`gmodu harden` 阻断） |
 | 纯函数默认无 `with` 能力；I/O 显式声明 `with fs.Read` | 隐式依赖环境能力（编译报 `unhandled_effect`） |

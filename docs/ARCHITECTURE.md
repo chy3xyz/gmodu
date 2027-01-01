@@ -27,7 +27,10 @@ core  <-  { api, data, runtime }  <-  ai  <-  cli / examples
 | 代码生成 | `zmodu scaffold` 生成模块与 Agent 规格 | `gmodu scaffold <schema.sql> --name ... [--out dir]` 纯字符串模板生成器（不写任意 AST；上游 Grace 无 `@ast_macro`） |
 | 身份传递 | `ctx.user_data` / `ctx.getAttr("tenant_id")` | router 层验签后直接执行 auth/RBAC/tenant 门禁，不向 handler 注入客户端可伪造的身份头 |
 | Worker | Actor + `error.Full` + 监督树 + HotBus | `WorkerMailbox` + `Supervisor`（三种策略）+ `HotBus` + `WorkerPool`，满时返回 `false` |
-| 数据层 | SQLx 驱动（SQLite/Postgres/MySQL）+ ORM + Outbox | 纯 Grace `std.sqlite`/`std.postgres` + 版本化迁移 + 事务性 Outbox + 重试/死信 + Singleflight；无 ORM/MySQL/Redis |
+| 数据层 | SQLx 驱动（SQLite/Postgres/MySQL）+ ORM + Outbox + RESP Redis | 纯 Grace `std.sqlite`/`std.postgres` + 迁移 + Outbox 重试/死信 + Singleflight + `data.redis` RESP2；无 ORM/MySQL |
+| 集群与锁 | Raft + ClusterView + 分布式表锁 | `runtime.cluster.ClusterView`（确定性读侧路由/Quorum）+ `runtime.dlock`（fencing token 租约锁）；无 Raft 日志复制 |
+| 观测与导出 | Prometheus + OTLP | `api.metrics` 文本 exposition + `api.tracing` OTLP JSON + `api.grpc`/`api.otlp_export` wire 编码；无完整 HTTP/2 gRPC 服务端传输 |
+| AI 策略包 | 策略签名与审计 | `ai.policy_bundle` Ed25519 签名/canonical JSON 防篡改 + `gmodu policy check` |
 | FFI 沙箱 | 可选 sandbox | Grace 两级 FFI + `std.wasm_sandbox` SFI + Landlock/Seatbelt（由 std 提供） |
 
 ## 4. Grace 所有权与 RAII 约束
@@ -42,4 +45,5 @@ Grace 的 `Vec`/`StrVec`/`Dict`/`Sqlite` 等是 RAII handle。把含这些字段
 
 - **P0（已交付）**：模块图、路由门禁、JWT/RBAC/多租户、SQLite+Outbox、有界邮箱、Fail-Closed AI Guard + EvalSuite + CLI 门禁 + 参考应用。
 - **P1（已交付）**：Singleflight、Outbox 指数退避重试与死信、监督树（`one_for_one`/`one_for_all`/`rest_for_one`）、HotBus、WorkerPool、OpenAPI 请求体 JSON Schema。
-- **P2（部分交付）**：`scaffold` SQL 骨架生成器、Prometheus 文本指标与 OTLP JSON span 导出；剩余 gRPC/Redis 适配、OTLP gRPC exporter、策略包签名。
+- **P2（已交付）**：`scaffold` SQL 骨架生成器、Prometheus 文本指标、OTLP JSON + gRPC/Protobuf wire 编码、`data.redis` RESP2 客户端、`ClusterView` + 租约分布式锁、Ed25519 策略包签名与 CLI 验签、OpenAPI JSON Schema 构造器。
+- **P3（剩余）**：Raft 日志复制与成员变更协议、完整 HTTP/2 gRPC 服务端传输、OTLP gRPC exporter 网络层、策略审批持久化与密钥轮换、多 worker 状态独占模型。

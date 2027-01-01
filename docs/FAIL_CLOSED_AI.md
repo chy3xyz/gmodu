@@ -34,3 +34,14 @@ TraceLog 每行是一个 JSON 对象：
 ## 4. 观测联动
 
 `api.tracing.TraceLog` 为有界 span 日志，可按 `begin` / `finish` 记录 Guard 决策与审批链路并导出 OTLP JSON；`api.metrics.Registry` 可累计 `ai_denied` / `ai_shadow_would_execute` 计数并输出 Prometheus `/metrics`。两者均为有界结构，满时拒绝并计数。
+
+## 5. 签名策略包
+
+`ai.policy_bundle` 对 `{mode, allow_tools, max_risk, expires_at}` 规范 JSON 做 Ed25519 签名（`to_bundle_json` / `from_bundle_json` 往返），`verify_policy` 同时校验 canonical 重算与签名，任何字段篡改（即便同步改 canonical）均返回 `false`。CLI 门禁：
+
+```sh
+gmodu policy demo                 # 生成并自验签示例 bundle
+gmodu policy check bundle.json    # 验签失败返回退出码 1
+```
+
+`examples/shop_api.grace` 在启动时验签策略包，再由其 `mode` 驱动 `ai.Guard`，确保策略来源可审计、不可在传输中替换。
