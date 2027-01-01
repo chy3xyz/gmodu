@@ -47,3 +47,7 @@ gmodu policy check bundle.json    # 验签失败返回退出码 1
 ```
 
 `examples/shop_api.grace` 在启动时验签策略包，再由其 `mode` 驱动 `ai.Guard`，确保策略来源可审计、不可在传输中替换。
+
+## 6. 密钥轮换
+
+`ai.keyring.KeyRing` 以 `kid` 管理多版本 HS256 密钥：`rotate(kid, secret, now)` 将旧密钥转入宽限验签窗口并激活新密钥，`revoke(kid)` 立即撤销；`shop_api` 的 `POST /auth/rotate` 同步刷新 `api.router.set_signing_secret`，轮换后旧 JWT 立即 401、重新登录获得新签名 token，全程写入审计日志。

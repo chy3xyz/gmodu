@@ -42,7 +42,11 @@ routes.push(RouteSpec.new(
 
 `auth == optional` 在缺失或无效 token 时放行，有效 token 时仍执行 tenant/roles/permission 检查。
 
-## 5. 超时预算与并发约束
+## 5. 声明式提取与 DTO 校验
+
+handler 可通过 `api.extract`（`param_i64`、`query_str`、`header_str`、`json_str`、`json_i64`）做类型化范围提取，并用 `api.validator.FieldRule` 声明必填、长度与整数范围；校验失败统一返回 RFC 7807 `422 validation_failed`，附带 `errors` 明细。`data.check_sql` 与 `gmodu check-sql` 在 CI 中静态核对 SQL 占位符与单引号插值风险。
+
+## 6. 超时预算与并发约束
 
 `api.timeout.TimeoutBudget` 定义 `header_ms` / `read_ms` / `idle_ms` 与 `max_body_bytes`；`Router.new` 的 body 限额来自预算，响应头 `X-Gmodu-Timeout-Budget` 公开预算契约。生产应用必须在 `HttpServer` 构造时锁定 `workers(1)`，并由 `runtime.guardrails.enforce_single_worker` 在启动前强校验——Grace v0.5.3 尚无 race freedom 静态证明，`static mut` 路由/策略槽位仅允许受控单 worker。
 

@@ -17,6 +17,7 @@
 use std.str
 use std.sys
 use std.time
+use std.crypto
 use std.sqlite.{Sqlite}
 use std.http
 use std.http.{HttpServer, Request, Response}
@@ -24,9 +25,10 @@ use std.cli.{Cli}
 use std.json.{JsonBuilder, JsonDoc}
 use core.module.{ModuleGraph, ModuleSpec}
 use core.eventbus.{EventBus, Event}
+use core.problem
 use core.secret.{validate_secret, secret_error}
 use api.route.{RouteSpec, RouteMeta, AUTH_PUBLIC, openapi_json}
-use api.router.{Router}
+use api.router.{Router, set_signing_secret}
 use api.jwt
 use api.rbac.{RbacCatalog}
 use api.middleware.{RateLimiter}
@@ -36,6 +38,8 @@ use api.schema
 use api.grpc
 use api.otlp_export
 use api.timeout
+use api.extract
+use api.validator
 use data.migrate
 use data.durable_state
 use data.outbox
@@ -47,7 +51,9 @@ use runtime.hotbus
 use runtime.pool
 use runtime.cluster
 use runtime.guardrails
+use runtime.raft
 use ai.guard
+use ai.keyring
 use ai.policy_bundle
 use ai.audit
 use ai.evalsuite
@@ -72,6 +78,8 @@ static mut g_cluster: cluster.ClusterView = 0
 static mut g_timeout: timeout.TimeoutBudget = 0
 static mut g_lease_token: i64 = 0
 static mut g_secret_ok: bool = false
+static mut g_keyring: keyring.KeyRing = 0
+static mut g_raft: raft.RaftNode = 0
 static mut g_policy_ok: bool = false
 static mut g_policy_mode: str = ""
 
@@ -93,6 +101,10 @@ fn store_init(take secret_key: str) {
     assert validate_secret(secret_key, 32)
     g_secret = secret_key
     g_secret_ok = true
+    g_keyring = keyring.KeyRing.new()
+    assert g_keyring.add("k1", secret_key, true, 0, 4102444800)
+    g_raft = raft.RaftNode.new("node-local", StrVec.new())
+    assert g_raft.start_election()
     g_db = Sqlite.open_memory()
     assert migrate.apply(g_db, 1, "orders_init",
         "CREATE TABLE orders(id INTEGER PRIMARY KEY AUTOINCREMENT, tenant TEXT NOT NULL, title TEXT NOT NULL)")
@@ -172,6 +184,8 @@ fn h_runtime(_req: Request) -> Response {
     jb.kv_raw("timeout", g_timeout.stats_json())
     jb.kv_raw("durable", durable_state.stats_json(g_db))
     jb.kv_raw("cluster", g_cluster.stats_json())
+    jb.kv_raw("raft", g_raft.stats_json())
+    jb.kv_raw("keyring", g_keyring.stats_json())
     jb.kv_raw("supervisor", g_sup.stats_json())
     jb.kv_raw("hotbus", g_hot.stats_json())
     jb.kv_raw("pool", g_pool.stats_json())
@@ -194,7 +208,11 @@ fn h_login(req: Request) -> Response {
         return Response.json(422, "{\"error\":\"tenant and role required\"}")
     }
     let perms = if str.eq(role, "admin") { "order:read|order:write|order:cancel|ai:propose|ai:approve" } else { "order:read|order:write" }
-    let tok = jwt.sign(g_secret, "user-" + role, tenant, role, perms, "web", 3600, time.unix_sec())
+    let active = g_keyring.active()
+    let parts = str.split(active, "|")
+    var signing_key = g_secret
+    if parts.len() == 2 { signing_key = parts.get(1) }
+    let tok = jwt.sign(signing_key, "user-" + role, tenant, role, perms, "web", 3600, time.unix_sec())
     var jb = JsonBuilder.new()
     jb.begin_obj()
     jb.kv_str("token", tok)
@@ -206,9 +224,17 @@ fn h_login(req: Request) -> Response {
 fn h_create_order(req: Request) -> Response {
     let doc = req.json()
     if !doc.is_valid() { return Response.json(400, "{\"error\":\"invalid JSON\"}") }
+    var rules = Vec[validator.FieldRule].new()
+    rules.push(validator.rule_string("title", true, 1, 120))
+    rules.push(validator.rule_integer("qty", false, 1, 1000))
+    let vr = validator.validate(doc, rules)
+    if !vr.ok {
+        return Response.json(422, problem.problem_json(422, "validation_failed", "validation failed", validator.report_json(take vr)))
+    }
     let title = str.trim(doc.get_str("title"))
-    let tenant = req.header("X-Gmodu-Tenant")
-    if str.len(title) == 0 { return Response.json(422, "{\"error\":\"title required\"}") }
+    let tenant_e = extract.header_str(req, "X-Gmodu-Tenant", true)
+    if !tenant_e.ok { return Response.json(400, "{\"error\":\"tenant header required\"}") }
+    let tenant = tenant_e.value
     let ins = "INSERT INTO orders(tenant,title) VALUES(" + migrate.sql_quote(tenant) + "," + migrate.sql_quote(title) + ")"
     if !g_db.begin_immediate() { return Response.json(500, "{\"error\":\"tx begin\"}") }
     if !g_db.exec(ins) {
@@ -233,6 +259,9 @@ fn h_create_order(req: Request) -> Response {
     let _ = g_pool.submit("order:" + str.from_i64(id))
     let _ = g_hot.publish("order:" + str.from_i64(id))
     let _ = g_registry.counter("gmodu_orders_created_total", "orders created", 1)
+    if g_raft.append_entry(g_raft.term, "order:" + str.from_i64(id)) {
+        let _ = g_raft.advance_commit(g_raft.quorum())
+    }
     var jb = JsonBuilder.new()
     jb.begin_obj()
     jb.kv_i64("id", id)
@@ -300,6 +329,30 @@ fn h_ai_approve(req: Request) -> Response {
     Response.json(201, "{\"approved\":true}")
 }
 
+fn h_auth_rotate(_req: Request) -> Response {
+    let now = time.unix_sec()
+    let material = "gmodu-rotate-" + str.from_i64(now) + "-" + str.from_i64(sys.pid())
+    let new_secret = crypto.sha256_str(material)
+    let kid = "k" + str.from_i64(now)
+    var kb = StringBuilder.with_capacity(str.len(kid))
+    kb.push_str(kid)
+    let kid_copy = kb.finish()
+    var sb = StringBuilder.with_capacity(str.len(new_secret))
+    sb.push_str(new_secret)
+    let secret_copy = sb.finish()
+    if !g_keyring.rotate(kid, new_secret, now) {
+        return Response.json(500, "{\"error\":\"key rotation failed\"}")
+    }
+    var rb = StringBuilder.with_capacity(str.len(secret_copy))
+    rb.push_str(secret_copy)
+    let router_secret = rb.finish()
+    g_secret = secret_copy
+    set_signing_secret(router_secret)
+    let resp = Response.json(200, "{\"kid\":\"" + kid_copy + "\"}")
+    let _ = g_audit.append(audit.AuditEntry.new(now, "admin", "auth.rotate", "approved", kid_copy))
+    resp
+}
+
 fn h_outbox_drain(_req: Request) -> Response {
     if !durable_state.fence_lease(g_db, "shop-api-leader", g_lease_token, time.unix_ms()) {
         return Response.json(409, "{\"error\":\"lease_lost\"}")
@@ -332,6 +385,7 @@ fn build_routes() -> Vec[RouteSpec] {
     routes.push(RouteSpec.new("POST", "/ai/propose", h_ai_propose, RouteMeta.new().with_permission("ai:propose").with_summary("fail-closed AI proposal")))
     routes.push(RouteSpec.new("POST", "/ai/approve", h_ai_approve, RouteMeta.new().with_permission("ai:approve").with_summary("durable proposal approval")))
     routes.push(RouteSpec.new("POST", "/outbox/drain", h_outbox_drain, RouteMeta.new().with_permission("order:write").with_summary("lease-fenced outbox retry drain")))
+    routes.push(RouteSpec.new("POST", "/auth/rotate", h_auth_rotate, RouteMeta.new().with_permission("ai:approve").with_summary("rotate active JWT signing key")))
     routes
 }
 
@@ -424,7 +478,21 @@ fn self_test() -> i64 {
     let drain = http.request("POST", base + "/outbox/drain", "", "", hdrs)
     assert drain.status() == 200 && drain.json().get_i64("delivered") == 0
 
-    println("gmodu shop_api self-test passed: auth/RBAC/tenant/outbox/AI guard/durable approvals/timeout/lease/metrics/OTLP verified on port $port")
+    let invalid = http.request("POST", base + "/orders", "{\"title\":\"\"}", "application/json", hdrs)
+    assert invalid.status() == 422 && invalid.json().get_str("code") == "validation_failed"
+    assert rt.body().contains("\"role\":\"leader\"")
+    assert rt.body().contains("\"active_kid\":\"k1\"")
+
+    let rotated = http.request("POST", base + "/auth/rotate", "", "", admin_hdrs)
+    assert rotated.status() == 200 && str.len(rotated.json().get_str("kid")) > 1
+    let stale = http.request("GET", base + "/runtime", "", "", admin_hdrs)
+    assert stale.status() == 401
+    let relogin = http.post_json(base + "/auth/login", "{\"tenant\":\"t1\",\"role\":\"admin\"}")
+    assert relogin.status() == 200
+    let fresh_hdrs = "Authorization: Bearer " + relogin.json().get_str("token") + "\r\nX-Gmodu-Tenant: t1"
+    assert http.request("GET", base + "/runtime", "", "", fresh_hdrs).status() == 200
+
+    println("gmodu shop_api self-test passed: auth/RBAC/tenant/outbox/AI guard/durable approvals/timeout/lease/raft/keyring rotation/metrics/OTLP verified on port $port")
     0
 }
 
@@ -435,7 +503,7 @@ fn main() -> i64 {
         eprintln(graph.report())
         return 1
     }
-    var cmd = Cli.new("gmodu-shop", "0.4.0", "gmodu reference modular monolith")
+    var cmd = Cli.new("gmodu-shop", "0.5.0", "gmodu reference modular monolith")
     cmd.opt("port", "p", "8080", "Listen TCP port")
     cmd.flag("self-test", "t", "Run built-in HTTP self-test and exit")
     let _ = cmd.parse()

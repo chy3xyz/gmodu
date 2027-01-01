@@ -46,4 +46,5 @@ Grace 的 `Vec`/`StrVec`/`Dict`/`Sqlite` 等是 RAII handle。把含这些字段
 - **P0（已交付，含 0.4.0 生产门禁）**：模块图、路由门禁、JWT/RBAC/多租户、SQLite+Outbox、有界邮箱、Fail-Closed AI Guard + EvalSuite + CLI 门禁 + 参考应用；单 worker 强约束与静态槽位清单（`runtime.guardrails`）、SQLite 持久化租约/审批（`data.durable_state`）、密钥准入（`core.secret`）、HTTP 分阶段超时预算（`api.timeout`）、`gmodu ci` 接入 `grace test`。
 - **P1（已交付）**：Singleflight、Outbox 指数退避重试与死信、监督树（`one_for_one`/`one_for_all`/`rest_for_one`）、HotBus、WorkerPool、OpenAPI 请求体 JSON Schema。
 - **P2（已交付）**：`scaffold` SQL 骨架生成器、Prometheus 文本指标、OTLP JSON + gRPC/Protobuf wire 编码、`data.redis` RESP2 客户端、`ClusterView` + 租约分布式锁、Ed25519 策略包签名与 CLI 验签、OpenAPI JSON Schema 构造器。
-- **P3（剩余）**：Raft 日志复制与成员变更协议、完整 HTTP/2 gRPC 服务端传输、OTLP gRPC exporter 网络层、KMS 密钥轮换、真正的多 worker 状态独占/无锁模型（需 Grace 静态 race freedom 支撑）；另有 SQL 声明式提取器/DTO 校验、ORM/MySQL、`check-sql`、完整 `scaffold` 代码生成与慢连接物理超时内核接入。
+- **P3-a（已交付，0.5.0）**：`runtime.raft` 确定性复制/成员变更状态机、`ai.keyring` kid 版本化密钥轮换与撤销、`api.extract` + `api.validator` 声明式提取与 DTO 校验、`data.check_sql` + `gmodu check-sql` 离线 SQL 门禁、`gmodu scaffold-full` 可编译分层代码生成。
+- **P3-b（剩余）**：Raft 网络传输与持久化快照、完整 HTTP/2 gRPC 服务端传输、OTLP gRPC exporter 网络层、KMS/HSM 外部密钥后端、真正多 worker 状态独占/无锁模型（需 Grace 静态 race freedom 支撑）；另有 ORM/MySQL、完整 EntitySpec/Agent 规格生成与慢连接物理超时内核接入。

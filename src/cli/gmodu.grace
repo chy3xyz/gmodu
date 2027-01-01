@@ -9,6 +9,9 @@
 //!                        generate layered module skeleton from CREATE TABLE SQL
 //!   gmodu policy <bundle.json | demo>
 //!                        verify an Ed25519 signed policy bundle or run demo
+//!   gmodu check-sql <dir> static SQL placeholder/injection check
+//!   gmodu scaffold-full <sql> [--name app] [--out dir]
+//!                        generate compilable layered Grace modules
 //!   gmodu selftest       run all built-in core invariants
 //!   gmodu help           show usage
 
@@ -29,12 +32,14 @@ use data.outbox
 use data.cache.{ShardedCache}
 use runtime.worker.{WorkerMailbox}
 use cli.scaffold.{ScaffoldPlan, parse_tables, render_module, render_agents_md}
+use cli.scaffold_full.{FullPlan, parse_schema, render_model, render_repository, render_api, render_package}
+use data.check_sql
 use ai.guard
 use ai.audit
 use ai.evalsuite
 use ai.policy_bundle
 
-const GMODU_VERSION: str = "0.4.0"
+const GMODU_VERSION: str = "0.5.0"
 
 fn owner_layer(path: str) -> str {
     if str.contains(path, "/core/") { return "core" }
@@ -350,6 +355,83 @@ fn policy_check(path: str) -> i64 with fs.Read {
     0
 }
 
+fn check_sql_dir(dir: str) -> i64 with fs.Read {
+    let files = fs.walk_dir(dir)
+    var total: i64 = 0
+    var issues: i64 = 0
+    var i: i64 = 0
+    while i < files.len() {
+        let path = files.get(i)
+        if str.ends_with(path, ".grace") && !str.starts_with(path, "tests/") && !str.contains(path, "/tests/") {
+            total += 1
+            let rep = check_sql.check_source(path, fs.read_text(path))
+            issues += rep.issues.len()
+            var j: i64 = 0
+            while j < rep.issues.len() {
+                let iss = rep.issues[j]
+                println(iss.code + "|" + iss.file + ":" + str.from_i64(iss.line) + "|" + iss.detail)
+                j += 1
+            }
+        }
+        i += 1
+    }
+    println("gmodu check-sql: " + str.from_i64(total) + " files, " + str.from_i64(issues) + " issues")
+    if issues > 0 { return 1 }
+    0
+}
+
+fn scaffold_full_from_sql(sql_path: str, app_name: str, out_dir: str) -> i64 with fs.Read + fs.Write {
+    let sql = fs.read_text(sql_path)
+    let tables1 = parse_schema(sql)
+    if tables1.len() == 0 {
+        eprintln("gmodu scaffold-full: no CREATE TABLE statements found in " + sql_path)
+        return 1
+    }
+    let tables2 = parse_schema(sql)
+    let tables3 = parse_schema(sql)
+    let tables4 = parse_schema(sql)
+    var n1 = StringBuilder.with_capacity(str.len(app_name))
+    n1.push_str(app_name)
+    var n2 = StringBuilder.with_capacity(str.len(app_name))
+    n2.push_str(app_name)
+    var n3 = StringBuilder.with_capacity(str.len(app_name))
+    n3.push_str(app_name)
+    var n4 = StringBuilder.with_capacity(str.len(app_name))
+    n4.push_str(app_name)
+    var p1 = FullPlan.new(n1.finish(), tables1)
+    var p2 = FullPlan.new(n2.finish(), tables2)
+    var p3 = FullPlan.new(n3.finish(), tables3)
+    var p4 = FullPlan.new(n4.finish(), tables4)
+    let model = render_model(take p1)
+    let repo = render_repository(take p2)
+    let api = render_api(take p3)
+    let pkg = render_package(take p4)
+    if str.len(out_dir) > 0 {
+        let core_dir = fs.path_join(out_dir, "src/core")
+        let data_dir = fs.path_join(out_dir, "src/data")
+        let api_dir = fs.path_join(out_dir, "src/api")
+        if !fs.mkdir_all(core_dir) || !fs.mkdir_all(data_dir) || !fs.mkdir_all(api_dir) {
+            eprintln("gmodu scaffold-full: cannot create directories under " + out_dir)
+            return 1
+        }
+        if !fs.write_text(fs.path_join(core_dir, "models.grace"), model)
+            || !fs.write_text(fs.path_join(data_dir, "repositories.grace"), repo)
+            || !fs.write_text(fs.path_join(api_dir, "health.grace"), api)
+            || !fs.write_text(fs.path_join(out_dir, "package.grace"), pkg) {
+            eprintln("gmodu scaffold-full: write failed")
+            return 1
+        }
+        println("gmodu scaffold-full: wrote compilable Grace modules to " + out_dir)
+    } else {
+        print("--- package.grace ---\n" + pkg)
+        print("--- src/core/models.grace ---\n" + model)
+        print("--- src/data/repositories.grace ---\n" + repo)
+        print("--- src/api/health.grace ---\n" + api)
+    }
+    println("gmodu scaffold-full: generated modules import gmodu layers (data.migrate, api.route); place them inside a gmodu package/workspace")
+    0
+}
+
 fn run_grace_tests() -> i64 with fs.Read {
     let raw = sys.env("GRACE_BIN") ?? sys.env("GRACE_TEST_BIN") ?? "./build/grace"
     let gbin = fs.abs_path(raw)
@@ -401,7 +483,8 @@ fn main() -> i64 with fs.Read + fs.Write {
         let h = harden(target)
         let s = selftest()
         let t = run_grace_tests()
-        if d != 0 || h != 0 || s != 0 || t != 0 { return 1 }
+        let q = check_sql_dir(target)
+        if d != 0 || h != 0 || s != 0 || t != 0 || q != 0 { return 1 }
         println("gmodu ci: PASS")
         return 0
     }
@@ -425,6 +508,15 @@ fn main() -> i64 with fs.Read + fs.Write {
         if str.eq(arg, "demo") { return policy_demo() }
         let path = if str.eq(arg, "check") && cmd.pos_count() > 2 { cmd.pos(2) } else { arg }
         return policy_check(path)
+    }
+    if str.eq(sub, "check-sql") { return check_sql_dir(target) }
+    if str.eq(sub, "scaffold-full") {
+        let sql_path = if cmd.pos_count() > 1 { cmd.pos(1) } else { "" }
+        if str.len(sql_path) == 0 {
+            eprintln("usage: gmodu scaffold-full <schema.sql> [--name app] [--out dir]")
+            return 1
+        }
+        return scaffold_full_from_sql(sql_path, cmd.get("name"), cmd.get("out"))
     }
     if str.eq(sub, "selftest") { return selftest() }
     println("unknown subcommand '" + sub + "'; try 'gmodu --help'")

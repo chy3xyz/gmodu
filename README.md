@@ -21,6 +21,12 @@ GMODU_SECRET='your-32-byte-secret' $GRACE_BIN run examples/shop_api.grace -- --p
 # 从 SQL schema 生成分层骨架（默认打印；--out 显式落盘）
 $GRACE_BIN run src/cli/gmodu.grace -- scaffold schema.sql --name shop --out ./out
 
+# 生成可编译的 Grace 分层模块（需置于 gmodu 包/工作区内）
+$GRACE_BIN run src/cli/gmodu.grace -- scaffold-full schema.sql --name shop --out ./src/app
+
+# 离线 SQL 占位符与注入风险检查
+$GRACE_BIN run src/cli/gmodu.grace -- check-sql .
+
 # 签发/校验 Ed25519 策略包（防篡改）
 $GRACE_BIN run src/cli/gmodu.grace -- policy demo
 $GRACE_BIN run src/cli/gmodu.grace -- policy check bundle.json
@@ -63,6 +69,14 @@ core  <-  { api, data, runtime }  <-  ai  <-  cli / examples
 | gRPC / OTLP wire 编码 | `api.grpc` + `api.otlp_export`（帧/Varint/Protobuf/`grpc-status` trailer） | wire 层已实现（未接完整 HTTP/2 服务端传输） |
 | ClusterView / 分布式锁 / 策略包 | `runtime.cluster` + `runtime.dlock` + `ai.policy_bundle` | 读侧路由 + Quorum + fencing token + Ed25519 策略验签 |
 | Raft 复制 / OTLP gRPC 服务端 / 策略审批持久化 | — | 未实现（见 `docs/ARCHITECTURE.md`） |
+
+## 0.5.0 新增能力
+
+- **声明式提取与校验**：`api.extract`（path/query/header/JSON 类型化提取与范围检查）、`api.validator`（`FieldRule` 必填/长度/整数范围，422 `validation_failed` RFC7807）。
+- **离线 SQL 检查**：`data.check_sql` + `gmodu check-sql <dir>`，静态核对 `?` / `$N` 占位符平衡与单引号插值注入风险，已纳入 `gmodu ci`。
+- **Raft 复制状态机**：`runtime.raft`（term/选举/多数派提交/日志复制/joint 成员变更的确定性状态机，网络传输留待后续）。
+- **版本化密钥环**：`ai.keyring`（kid 轮换、旧密钥验签宽限期、撤销、`sign_hs256`/`verify_hs256`）；`POST /auth/rotate` 演示签发密钥实时轮换，旧 token 立即失效。
+- **可编译脚手架**：`gmodu scaffold-full` 从 SQL 生成可直接 `grace check` 通过的 model/repository/api/package 分层模块。
 
 ## P0 生产门禁（0.4.0）
 

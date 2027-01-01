@@ -94,6 +94,11 @@ impl Router {
     }
 }
 
+/// Updates the router's active JWT signing key (used by key rotation).
+pub fn set_signing_secret(take secret: str) {
+    g_secret = secret
+}
+
 /// Universal non-capturing handler registered for every route.
 pub fn router_entry(req: Request) -> Response {
     let idx = match_route(req.method(), req.path(), g_routes)

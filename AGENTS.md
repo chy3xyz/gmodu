@@ -40,7 +40,9 @@
 | 哈希/校验和等有意环绕运算用 `.wrapping_*` 或位掩码，保证 `--checked-arith` 下无 trap | 依赖默认截断乘法或对 `INT64_MIN` 直接取负 |
 | 启动调用 `runtime.guardrails.enforce_single_worker(1)`；新增 `static mut` 槽位同步登记 `default_gmodu_slots` | 开启多 worker 或悄悄新增无登记全局状态 |
 | 跨实例状态（租约、审批）走 `data.durable_state` + SQLite，handler 不直接改内存 Dict | 用内存 Map 冒充“分布式锁”或持久化审批 |
-| 生产密钥经 `core.secret.validate_secret` 准入；不得保留默认弱口令 | 在源码写入默认密钥或接受短口令 |
+| 生产密钥经 `core.secret.validate_secret` 准入，轮换走 `ai.keyring` + `api.router.set_signing_secret`；不得保留默认弱口令 | 在源码写入默认密钥或只改局部副本导致验签密钥不同步 |
+| 请求参数使用 `api.extract` 与 `api.validator` 声明式校验，失败返回 422 RFC7807 | handler 内手写零散判空或信任未校验 JSON |
+| SQL 占位符与注入风险由 `gmodu check-sql` 纳入 CI，负向样本置于 `tests/` | 用字符串拼接构造 WHERE 条件或跳过占位符核对 |
 | `take` 转移含 RAII handle 的 struct（如 `ModuleGraph`） | 把 `Vec`/`StrVec`/`Dict` 容器按值嵌入多个 struct 并重复 drop |
 | 密钥从 `sys.env("GMODU_SECRET")` 读取 | 源码硬编码 `sk-` 类密钥（`gmodu harden` 阻断） |
 | 纯函数默认无 `with` 能力；I/O 显式声明 `with fs.Read` | 隐式依赖环境能力（编译报 `unhandled_effect`） |

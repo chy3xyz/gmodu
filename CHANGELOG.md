@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.0 (2027-01-01)
+
+- **swarm P3-a 三轨并行**：
+  - `api.extract` + `api.validator`：类型化 path/query/header/JSON 提取与声明式 `FieldRule` 校验，422 `validation_failed` RFC7807。
+  - `data.check_sql` + `gmodu check-sql`：离线 SQL 占位符平衡与单引号插值注入检查，纳入 `gmodu ci`。
+  - `runtime.raft`：确定性 Raft-lite 状态机（term/选举/日志复制/多数派提交/joint 成员变更安全边界）。
+  - `ai.keyring` + `cli.scaffold_full`：kid 版本化密钥轮换/撤销/HS256 验签；从 SQL 生成可 `grace check` 通过的 model/repository/api/package 分层模块。
+- **主线集成**：`api.router.set_signing_secret` 实现签发密钥实时轮换；`shop_api` 接入 DTO 校验、Raft 订单日志、密钥轮换与 `POST /auth/rotate`；CLI 新增 `check-sql` 与 `scaffold-full` 子命令；文档同步。
+- 验收：20 个测试文件 110/110 用例在 `--checked-arith` 下通过，`doctor` 42 文件 / `harden` 64 文件 / `check-sql` 44 文件 0 issue，`gmodu ci: PASS`；生成代码在 gmodu 包内 3/3 `grace check` 通过；旧 token 轮换后立即 401。
+
 ## 0.4.0 (2027-01-01)
 
 - **P0 生产门禁（swarm 三轨并行）**：
