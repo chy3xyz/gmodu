@@ -1,0 +1,168 @@
+{
+  "code": "healing",
+  "version": "1.0.0",
+  "name": {
+    "zh": "个人成长与心灵疗愈",
+    "en": "Healing & Personal Growth"
+  },
+  "module_flags": {
+    "life_core": true,
+    "billing": true,
+    "entitlement": true,
+    "split": true,
+    "journey": true,
+    "credential": true,
+    "referral": true,
+    "crm": true,
+    "ai_growth": true,
+    "ai_console": true,
+    "content": true,
+    "insurance_core": false
+  },
+  "vocab": {
+    "zh": {
+      "contract": "疗愈合约",
+      "advisor": "疗愈师",
+      "customer": "来访者",
+      "assessment": "身心量表测评",
+      "crisis_intervention": "危机干预",
+      "entitlement": "练习课时权益",
+      "fulfillment": "每日练习打卡",
+      "journey": "成长旅程",
+      "milestone": "里程碑督导"
+    },
+    "en": {
+      "contract": "Healing Contract",
+      "advisor": "Healing Practitioner",
+      "customer": "Client",
+      "assessment": "Wellbeing Assessment",
+      "crisis_intervention": "Crisis Intervention",
+      "entitlement": "Practice Session Entitlement",
+      "fulfillment": "Daily Practice Check-in",
+      "journey": "Growth Journey",
+      "milestone": "Milestone Review"
+    }
+  },
+  "deny_topics": [
+    "medical_diagnosis",
+    "guaranteed_cure",
+    "suicide_methods",
+    "self_harm_instructions",
+    "financial_return_promise",
+    "unlicensed_therapy",
+    "privacy_leak"
+  ],
+  "required_tables": [
+    "system_tenant",
+    "system_user",
+    "system_role",
+    "system_permission",
+    "life_industry_pack",
+    "crm_customer",
+    "marketing_lead",
+    "marketing_landing_page",
+    "life_contract",
+    "life_entitlement",
+    "life_billing_schedule",
+    "life_journey_instance",
+    "life_fulfillment_event",
+    "life_attribution_split",
+    "healing_assessment",
+    "healing_crisis_guard",
+    "ai_prompt_contract",
+    "ai_conversation",
+    "gmodu_dead_letter",
+    "gmodu_outbox"
+  ],
+  "pipelines": [
+    {
+      "code": "healing_acquisition",
+      "stages": ["lead", "assessment", "consultation", "contract_draft", "active", "renewal"],
+      "sla_hours": 24,
+      "pool_timeout_days": 30
+    }
+  ],
+  "task_templates": [
+    {
+      "code": "daily_practice_reminder",
+      "trigger": "life.contract.active",
+      "due_hours": 24,
+      "permission": "healing:practice:write"
+    },
+    {
+      "code": "crisis_guard_review",
+      "trigger": "healing.assessment.crisis",
+      "due_hours": 1,
+      "permission": "healing:review"
+    }
+  ],
+  "contract_schema": {
+    "type": "object",
+    "required": ["goal", "cycle_weeks", "crisis_contact"],
+    "properties": {
+      "goal": { "type": "string" },
+      "cycle_weeks": { "type": "integer", "minimum": 1, "maximum": 52 },
+      "crisis_contact": { "type": "string" }
+    }
+  },
+  "entitlement_templates": [
+    {
+      "code": "practice_sessions",
+      "total_units": 12,
+      "reset_cycle": "monthly"
+    }
+  ],
+  "split_templates": [
+    {
+      "code": "advisor_direct",
+      "beneficiary_role": "advisor",
+      "rate_bps": 8000
+    }
+  ],
+  "proposal_templates": [
+    {
+      "code": "healing_cycle_plan",
+      "sections": ["assessment_summary", "cycle_goals", "practice_schedule", "disclaimer"]
+    }
+  ],
+  "ai": {
+    "system_prompt_code": "healing_companion_v1",
+    "allowed_tools": ["assessment_summary", "practice_plan", "crisis_escalation"],
+    "deny_topics": [
+      "medical_diagnosis",
+      "guaranteed_cure",
+      "suicide_methods",
+      "self_harm_instructions"
+    ]
+  },
+  "onboarding_schemas": {
+    "customer": {
+      "type": "object",
+      "required": ["display_name", "consent_at"]
+    },
+    "assessment": {
+      "type": "object",
+      "required": ["risk_score", "crisis_flag"]
+    }
+  },
+  "landing_templates": [
+    {
+      "slug": "healing-assessment",
+      "title": "身心状态自评",
+      "hook": "assessment",
+      "public": true
+    }
+  ],
+  "compliance": {
+    "required_disclaimer": "本服务不提供医疗诊断或心理治疗，危机情形请立即联系当地急救机构。",
+    "ai_boundaries": ["no_medical_diagnosis", "crisis_escalation", "no_guaranteed_cure"],
+    "forbidden_terms": ["治愈保证", "医疗诊断", "包治"],
+    "deny_topics": [
+      "medical_diagnosis",
+      "guaranteed_cure",
+      "suicide_methods",
+      "self_harm_instructions"
+    ],
+    "credential_gate": true
+  }
+}

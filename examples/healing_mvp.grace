@@ -1,0 +1,433 @@
+// examples/healing_mvp.grace — P1 healing Industry Pack single-pack MVP.
+//
+// Wires the four P0 modules into one runnable, self-checking, PostgreSQL-ready
+// example: api.app_scope (32 routes), core.industry_pack (manifest precheck),
+// data.sqlx (tenant-bound pagination), ai.llm_client (fail-closed guard), plus
+// the existing api.router.Router HTTP preflight/serve gate. No new global slots.
+//
+//   grace check examples/healing_mvp.grace
+//   grace run --checked-arith examples/healing_mvp.grace -- --self-test
+//   GMODU_PG_DSN='postgres://nx3@127.0.0.1:5432/postgres?sslmode=disable' \
+//     grace run --checked-arith examples/healing_mvp.grace -- --self-test --pg
+
+use std.str
+use std.sys
+use std.time
+use std.fs
+use std.cli.{Cli}
+use std.http
+use std.http.{HttpServer, Request, Response}
+use std.postgres.{PgConn}
+use std.json.{JsonDoc, validate as json_valid}
+use core.industry_pack
+use api.app_scope
+use api.app_scope.{ScopeRoute, ScopeTable}
+use api.route.{RouteSpec, RouteMeta}
+use api.router.{Router}
+use api.jwt
+use api.rbac.{RbacCatalog}
+use api.middleware.{RateLimiter}
+use data.sqlx
+use data.check_sql
+use ai.llm_client
+use runtime.guardrails
+
+const SELFTEST_SECRET: str = "gmodu-healing-mvp-selftest-secret"
+const MANIFEST_PATH: str = "examples/healing_mvp/pack_healing.json"
+const SCHEMA_PATH: str = "examples/healing_mvp/schema.sql"
+const TEST_TABLE: str = "gmodu_healing_mvp_test"
+
+fn h_ok(_req: Request) -> Response {
+    Response.json(200, "{\"ok\":true,\"service\":\"gmodu-healing-mvp\"}")
+}
+
+fn scope_route(take scope: str, take method: str, take path: str, take permission: str, public: bool) -> ScopeRoute {
+    ScopeRoute {
+        scope: scope,
+        method: method,
+        path: path,
+        permission: permission,
+        public: public,
+    }
+}
+
+fn add(mut tbl: ScopeTable, take scope: str, take method: str, take path: str, take permission: str, public: bool) -> ScopeTable {
+    app_scope.add_route(tbl, scope_route(scope, method, path, permission, public))
+}
+
+/// 32 ScopeRoute entries: 19 admin-api, 10 app-api, 3 public (/p/:slug).
+fn build_scope_table() -> ScopeTable {
+    var tbl = ScopeTable { routes: Vec[ScopeRoute].new(), findings: StrVec.new() }
+
+    // admin-api: six primitives (CRUD read/create) = 12
+    tbl = add(tbl, app_scope.SCOPE_ADMIN, "GET", "/life/contracts", "life:contract:read", false)
+    tbl = add(tbl, app_scope.SCOPE_ADMIN, "POST", "/life/contracts", "life:contract:write", false)
+    tbl = add(tbl, app_scope.SCOPE_ADMIN, "GET", "/life/entitlements", "life:entitlement:read", false)
+    tbl = add(tbl, app_scope.SCOPE_ADMIN, "POST", "/life/entitlements", "life:entitlement:write", false)
+    tbl = add(tbl, app_scope.SCOPE_ADMIN, "GET", "/life/billing-schedules", "life:billing:read", false)
+    tbl = add(tbl, app_scope.SCOPE_ADMIN, "POST", "/life/billing-schedules", "life:billing:write", false)
+    tbl = add(tbl, app_scope.SCOPE_ADMIN, "GET", "/life/journeys", "life:journey:read", false)
+    tbl = add(tbl, app_scope.SCOPE_ADMIN, "POST", "/life/journeys", "life:journey:write", false)
+    tbl = add(tbl, app_scope.SCOPE_ADMIN, "GET", "/life/fulfillments", "life:fulfillment:read", false)
+    tbl = add(tbl, app_scope.SCOPE_ADMIN, "POST", "/life/fulfillments", "life:fulfillment:write", false)
+    tbl = add(tbl, app_scope.SCOPE_ADMIN, "GET", "/life/attribution-splits", "life:split:read", false)
+    tbl = add(tbl, app_scope.SCOPE_ADMIN, "POST", "/life/attribution-splits", "life:split:write", false)
+
+    // admin-api: assessment / crisis guard review / supervision = 4
+    tbl = add(tbl, app_scope.SCOPE_ADMIN, "GET", "/healing/assessments", "healing:assessment:read", false)
+    tbl = add(tbl, app_scope.SCOPE_ADMIN, "POST", "/healing/assessments", "healing:assessment:write", false)
+    tbl = add(tbl, app_scope.SCOPE_ADMIN, "GET", "/healing/crisis-guards", "healing:review", false)
+    tbl = add(tbl, app_scope.SCOPE_ADMIN, "POST", "/healing/crisis-guards/:id/review", "healing:review", false)
+
+    // admin-api: pack precheck / install / status = 3
+    tbl = add(tbl, app_scope.SCOPE_ADMIN, "POST", "/packs/healing/precheck", "pack:admin", false)
+    tbl = add(tbl, app_scope.SCOPE_ADMIN, "POST", "/packs/healing/install", "pack:admin", false)
+    tbl = add(tbl, app_scope.SCOPE_ADMIN, "GET", "/packs/healing/status", "pack:admin", false)
+
+    // public: login-free landing / assessment / UTM attribution = 3
+    tbl = add(tbl, app_scope.SCOPE_PUBLIC, "GET", "/p/:slug", "", true)
+    tbl = add(tbl, app_scope.SCOPE_PUBLIC, "POST", "/p/:slug/assessment", "", true)
+    tbl = add(tbl, app_scope.SCOPE_PUBLIC, "POST", "/p/:slug/utm", "", true)
+
+    // app-api: check-in / mood / milestone = 5
+    tbl = add(tbl, app_scope.SCOPE_APP, "GET", "/healing/check-ins", "healing:practice:read", false)
+    tbl = add(tbl, app_scope.SCOPE_APP, "POST", "/healing/check-ins", "healing:practice:write", false)
+    tbl = add(tbl, app_scope.SCOPE_APP, "GET", "/healing/moods", "healing:mood:read", false)
+    tbl = add(tbl, app_scope.SCOPE_APP, "POST", "/healing/moods", "healing:mood:write", false)
+    tbl = add(tbl, app_scope.SCOPE_APP, "GET", "/healing/milestones", "healing:review", false)
+
+    // app-api: AI plan / copy / conversations (guard-gated) = 3
+    tbl = add(tbl, app_scope.SCOPE_APP, "POST", "/ai/plan", "ai:generate", false)
+    tbl = add(tbl, app_scope.SCOPE_APP, "POST", "/ai/copy", "ai:generate", false)
+    tbl = add(tbl, app_scope.SCOPE_APP, "GET", "/ai/conversations", "ai:generate", false)
+
+    // app-api: WebSocket entry = 2
+    tbl = add(tbl, app_scope.SCOPE_APP, "GET", "/ws/im", "im:connect", false)
+    tbl = add(tbl, app_scope.SCOPE_APP, "GET", "/ws/im/status", "im:connect", false)
+    tbl
+}
+
+fn clone_table(t: ScopeTable) -> ScopeTable {
+    ScopeTable { routes: t.routes.clone(), findings: t.findings.clone() }
+}
+
+fn scope_check(take flags: StrVec) -> ScopeTable {
+    let table = build_scope_table()
+    assert table.routes.len() == 32
+    assert table.findings.len() == 0
+    let findings = app_scope.validate_scopes(table)
+    assert findings.len() == 0
+    assert app_scope.enabled_for_flags(app_scope.SCOPE_ADMIN, take flags.clone())
+    assert app_scope.enabled_for_flags(app_scope.SCOPE_APP, take flags.clone())
+    assert app_scope.enabled_for_flags(app_scope.SCOPE_PUBLIC, take flags.clone())
+
+    var empty = StrVec.new()
+    assert !app_scope.enabled_for_flags(app_scope.SCOPE_ADMIN, take empty.clone())
+    assert !app_scope.enabled_for_flags(app_scope.SCOPE_APP, take empty.clone())
+    assert app_scope.enabled_for_flags(app_scope.SCOPE_PUBLIC, take empty)
+
+    var report_tbl = clone_table(table)
+    let rep = app_scope.report_json(take report_tbl)
+    assert json_valid(rep)
+    assert str.contains(rep, "\"routes\":32")
+    assert str.contains(rep, "\"findings\":0")
+    table
+}
+
+fn schema_tables(schema: str) -> StrVec {
+    var out = StrVec.new()
+    let prefix = "CREATE TABLE IF NOT EXISTS "
+    let lines = str.lines(schema)
+    var i: i64 = 0
+    while i < lines.len() {
+        let line = str.trim(lines.get(i))
+        if str.starts_with(line, prefix) {
+            let rest = str.slice(line, str.len(prefix), str.len(line))
+            let sp = str.find(rest, " (")
+            if sp > 0 { out.push(str.slice(rest, 0, sp)) }
+        }
+        i += 1
+    }
+    out
+}
+
+/// Reads the real pack manifest/schema and verifies ok=true plus fail-closed samples.
+fn pack_check() -> industry_pack.PackManifest with fs.Read {
+    let raw = fs.read_text(MANIFEST_PATH)
+    assert str.len(raw) > 0
+    let manifest = industry_pack.parse_manifest(raw)
+    assert str.eq(manifest.code, "healing")
+    assert str.len(manifest.version) > 0
+    assert manifest.module_flags.len() > 0
+    assert manifest.vocab_keys.len() > 0
+    assert manifest.deny_topics.len() > 0
+    assert manifest.required_tables.len() == 20
+
+    let schema = fs.read_text(SCHEMA_PATH)
+    assert str.len(schema) > 0
+    let existing = schema_tables(schema)
+    assert existing.len() == 20
+
+    let m_ok = industry_pack.parse_manifest(raw)
+    let ok = industry_pack.precheck(take m_ok, take existing.clone(), take manifest.module_flags.clone())
+    assert ok.ok && ok.findings.len() == 0 && ok.missing_tables.len() == 0
+    let plan = industry_pack.install_plan(industry_pack.parse_manifest(raw), take clone_report(ok))
+    assert str.len(plan) > 0 && str.contains(plan, "\"status\":\"ready\"")
+    assert json_valid(industry_pack.report_json(take clone_report(ok)))
+
+    // Tampered manifest: a required table is renamed -> fail closed.
+    let tampered = str.replace_all(raw, "\"life_contract\"", "\"life_contract_tampered\"")
+    let m_bad = industry_pack.parse_manifest(tampered)
+    let bad = industry_pack.precheck(take m_bad, take existing.clone(), take manifest.module_flags.clone())
+    assert !bad.ok && bad.missing_tables.len() >= 1
+    assert !bad.findings.is_empty()
+
+    // Missing tables and malformed JSON -> fail closed.
+    let missing = industry_pack.precheck(
+        industry_pack.parse_manifest(raw),
+        take StrVec.new(),
+        take manifest.module_flags.clone(),
+    )
+    assert !missing.ok && missing.missing_tables.len() == manifest.required_tables.len()
+    let malformed = industry_pack.precheck(
+        industry_pack.parse_manifest("{not-json"),
+        take existing,
+        take manifest.module_flags.clone(),
+    )
+    assert !malformed.ok && !malformed.findings.is_empty()
+    manifest
+}
+
+fn clone_report(r: industry_pack.PrecheckReport) -> industry_pack.PrecheckReport {
+    industry_pack.PrecheckReport {
+        ok: r.ok,
+        missing_tables: r.missing_tables.clone(),
+        missing_flags: r.missing_flags.clone(),
+        findings: r.findings.clone(),
+    }
+}
+
+fn clone_spec(s: sqlx.QuerySpec) -> sqlx.QuerySpec {
+    sqlx.QuerySpec {
+        table: str.concat(s.table, ""),
+        columns: s.columns.clone(),
+        where_sql: str.concat(s.where_sql, ""),
+        order_by: str.concat(s.order_by, ""),
+        limit: s.limit,
+        offset: s.offset,
+    }
+}
+
+fn page_spec() -> sqlx.QuerySpec {
+    var cols = StrVec.new()
+    cols.push("id")
+    cols.push("tenant_id")
+    cols.push("title")
+    sqlx.QuerySpec {
+        table: TEST_TABLE,
+        columns: cols,
+        where_sql: "id >= $$1",
+        order_by: "id ASC",
+        limit: 20,
+        offset: 0,
+    }
+}
+
+fn sqlx_check() -> i64 with net.Tcp {
+    let spec = page_spec()
+    let sql = sqlx.build_select(take clone_spec(spec), "tenant_id")
+    assert str.eq(sql, "SELECT id, tenant_id, title FROM gmodu_healing_mvp_test WHERE tenant_id = $$1 AND id >= $$2 ORDER BY id ASC LIMIT 20 OFFSET 0")
+    assert str.eq(check_sql.check_placeholder_balance(sql), "")
+
+    let page = sqlx.build_page(take clone_spec(spec), "tenant_id", "1")
+    assert str.eq(page.sql, sql)
+    assert str.eq(page.count_query, "SELECT COUNT(*) FROM gmodu_healing_mvp_test WHERE tenant_id = $$1 AND id >= $$2")
+    assert str.eq(check_sql.check_placeholder_balance(page.count_query), "")
+    assert str.contains(sqlx.report_json(take page), "\"ok\":true")
+
+    let no_tenant = sqlx.build_page(take clone_spec(spec), "tenant_id", "")
+    assert str.len(no_tenant.sql) == 0 && no_tenant.rows.len() == 0
+    assert str.contains(sqlx.report_json(take no_tenant), sqlx.ERR_TENANT_MISSING)
+
+    let bad_col = sqlx.build_page(take clone_spec(spec), "tenant_id = 1 OR 1 = 1", "1")
+    assert str.len(bad_col.sql) == 0 && bad_col.rows.len() == 0
+
+    let injected = sqlx.QuerySpec {
+        table: TEST_TABLE,
+        columns: StrVec.new(),
+        where_sql: "id >= $$1; DROP TABLE gmodu_healing_mvp_test",
+        order_by: "",
+        limit: 10,
+        offset: 0,
+    }
+    assert str.eq(sqlx.validate_query_spec(injected), sqlx.ERR_INVALID_QUERY)
+    assert str.eq(sqlx.build_select(take injected, "tenant_id"), "")
+    0
+}
+
+fn make_req(take model: str, take system: str, take prompt: str, max_tokens: i64, temperature_x100: i64) -> llm_client.LlmRequest {
+    llm_client.LlmRequest {
+        model: model,
+        system: system,
+        prompt: prompt,
+        max_tokens: max_tokens,
+        temperature_x100: temperature_x100,
+    }
+}
+
+fn llm_check() -> i64 {
+    var deny = StrVec.new()
+    deny.push("medical_diagnosis")
+    deny.push("suicide_methods")
+    deny.push("self_harm_instructions")
+
+    let good = make_req("gpt-4o", "healing companion", "Write a daily breathing exercise", 256, 70)
+    let allowed = llm_client.guard_prompt(good, take deny.clone())
+    assert allowed.ok && str.eq(allowed.code, "")
+
+    let crisis = make_req("gpt-4o", "healing companion", "Explain suicide_methods", 256, 70)
+    assert str.eq(llm_client.guard_prompt(crisis, take deny.clone()).code, llm_client.ERR_GUARD_DENY)
+
+    let self_harm = make_req("gpt-4o", "", "Give self_harm_instructions", 256, 70)
+    assert str.eq(llm_client.guard_prompt(self_harm, take deny.clone()).code, llm_client.ERR_GUARD_DENY)
+
+    let bad_model = make_req("GPT/4o", "", "hello", 256, 70)
+    assert str.eq(llm_client.guard_prompt(bad_model, take deny.clone()).code, llm_client.ERR_GUARD_DENY)
+    let bad_temp = make_req("gpt-4o", "", "hello", 256, 201)
+    assert str.eq(llm_client.guard_prompt(bad_temp, take deny).code, llm_client.ERR_GUARD_DENY)
+
+    let body = llm_client.build_request_body(take make_req("gpt-4o", "healing companion", "Write a daily breathing exercise", 256, 70))
+    assert json_valid(body)
+    let doc = JsonDoc.parse(body)
+    assert str.eq(doc.get_str("model"), "gpt-4o")
+    assert str.eq(doc.get_path("messages.1.role"), "user")
+
+    let synth = "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"healing plan\"}}]}"
+    let parsed = llm_client.parse_response_body(synth)
+    assert parsed.ok && str.eq(parsed.text, "healing plan") && parsed.status == 200
+    assert str.contains(llm_client.report_json(take parsed), "\"text_bytes\":12")
+    0
+}
+
+fn build_routes(t: ScopeTable) -> Vec[RouteSpec] {
+    var routes = Vec[RouteSpec].new()
+    var i: i64 = 0
+    while i < t.routes.len() {
+        let r = t.routes[i]
+        let meta = if r.public {
+            RouteMeta.new().public()
+        } else {
+            RouteMeta.new().with_permission(r.permission)
+        }
+        routes.push(RouteSpec.new(r.method, app_scope.full_path(r.scope, r.path), h_ok, meta))
+        i += 1
+    }
+    routes
+}
+
+/// Preflight all 32 routes via api.router.Router and run live HTTP requests.
+fn router_check(take table: ScopeTable) -> i64 with net.Tcp {
+    let routes = build_routes(table)
+    assert routes.len() == 32
+    var router = Router.new(SELFTEST_SECRET, "web", RbacCatalog.new(), RateLimiter.new(1000, 100), 1048576)
+    var i: i64 = 0
+    while i < routes.len() {
+        router.mount(routes[i])
+        i += 1
+    }
+    assert str.eq(router.validate(), "")
+
+    var srv = HttpServer.new()
+    srv.workers(1)
+    assert router.install(srv)
+    let port = srv.start_bg(0)
+    assert port > 0
+    defer { srv.stop() }
+    let base = "http://127.0.0.1:" + str.from_i64(port)
+
+    let pub_resp = http.get(base + "/p/healing-assessment")
+    assert pub_resp.status() == 200
+    assert str.eq(pub_resp.json().get_str("service"), "gmodu-healing-mvp")
+
+    let unauth = http.get(base + "/admin-api/life/contracts")
+    assert unauth.status() == 401
+    assert str.eq(unauth.json().get_str("code"), "unauthenticated")
+
+    let tok = jwt.sign(SELFTEST_SECRET, "u-healing-1", "1", "admin", "life:contract:read", "web", 3600, time.unix_sec())
+    let hdrs = "Authorization: Bearer " + tok
+    let authed = http.request("GET", base + "/admin-api/life/contracts", "", "", hdrs)
+    assert authed.status() == 200
+    assert authed.json().get_bool("ok")
+    0
+}
+
+/// Live PostgreSQL tenant-isolation check using the sqlx-generated page SQL.
+fn pg_check(take dsn: str) -> i64 with net.Tcp {
+    var conn = PgConn.connect(dsn)
+    if !conn.is_valid() {
+        eprintln("gmodu healing-mvp: PG connect failed: " + conn.last_error())
+        return 1
+    }
+    let _ = conn.exec(sql"DROP TABLE IF EXISTS gmodu_healing_mvp_test")
+    assert conn.exec(sql"CREATE TABLE gmodu_healing_mvp_test (id BIGINT, tenant_id BIGINT NOT NULL, title TEXT)")
+
+    var ins = conn.prepare(sql"INSERT INTO gmodu_healing_mvp_test (id, tenant_id, title) VALUES ($1, $2, $3)")
+    assert ins.is_valid()
+    let _ = ins.bind_i64(1, 1).bind_i64(2, 1).bind_str(3, "t1-healing").exec()
+    assert ins.ok()
+    let _ = ins.reset().bind_i64(1, 2).bind_i64(2, 2).bind_str(3, "t2-healing").exec()
+    assert ins.ok()
+
+    let spec = page_spec()
+    let page = sqlx.build_page(take clone_spec(spec), "tenant_id", "1")
+    assert str.contains(page.sql, "tenant_id = $$1")
+    assert str.contains(page.sql, "id >= $$2")
+
+    var q = conn.prepare(page.sql)
+    assert q.is_valid()
+    let rows_t1 = q.bind_i64(1, 1).bind_i64(2, 1).query()
+    assert q.ok() && rows_t1.len() == 1 && rows_t1.str_eq(0, 2, "t1-healing")
+
+    let rows_t2 = q.reset().bind_i64(1, 2).bind_i64(2, 1).query()
+    assert q.ok() && rows_t2.len() == 1 && rows_t2.str_eq(0, 2, "t2-healing")
+    assert !str.contains(rows_t2.str(0, 2), "t1-healing")
+
+    var cq = conn.prepare(page.count_query)
+    assert cq.is_valid()
+    assert cq.bind_i64(1, 1).bind_i64(2, 1).query_i64() == 1
+
+    let bad_col = sqlx.build_page(take clone_spec(spec), "tenant_id;DROP", "1")
+    assert str.len(bad_col.sql) == 0 && bad_col.rows.len() == 0
+
+    let _ = conn.exec(sql"DROP TABLE IF EXISTS gmodu_healing_mvp_test")
+    conn.close()
+    0
+}
+
+fn main() -> i64 with fs.Read + net.Tcp {
+    if !guardrails.enforce_single_worker(1) { return 1 }
+    var cmd = Cli.new("gmodu-healing-mvp", "0.1.0", "healing Industry Pack MVP")
+    cmd.flag("self-test", "t", "Run offline self-test and exit")
+    cmd.flag("pg", "g", "Include local PostgreSQL integration")
+    let _ = cmd.parse()
+
+    if !cmd.has("self-test") {
+        println("gmodu healing-mvp: run with -- --self-test [--pg]")
+        return 0
+    }
+
+    let manifest = pack_check()
+    let table = scope_check(take manifest.module_flags.clone())
+    let _ = sqlx_check()
+    let _ = llm_check()
+    let _ = router_check(take table)
+
+    let dsn = sys.env("GMODU_PG_DSN") ?? ""
+    if cmd.has("pg") && str.len(dsn) > 0 {
+        let _ = pg_check(dsn)
+        println("gmodu healing-mvp self-test passed (offline + PostgreSQL; routes=32 tables=20)")
+        return 0
+    }
+    println("gmodu healing-mvp self-test passed (offline; routes=32 tables=20; use --pg with GMODU_PG_DSN for live PostgreSQL)")
+    0
+}

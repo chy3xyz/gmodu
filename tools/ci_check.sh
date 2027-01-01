@@ -45,6 +45,9 @@ echo "== full_matrix 17-domain capability self-test (--checked-arith) =="
 echo "== pg_ws_matrix PostgreSQL + WebSocket self-test (--checked-arith, offline) =="
 "$GRACE_BIN" run --checked-arith examples/pg_ws_matrix.grace -- --self-test
 
+echo "== healing_mvp single-pack MVP self-test (--checked-arith, offline) =="
+"$GRACE_BIN" run --checked-arith examples/healing_mvp.grace -- --self-test
+
 echo "== build CLI binary (--checked-arith) =="
 mkdir -p build
 "$GRACE_BIN" build --checked-arith src/cli/gmodu.grace -o build/gmodu

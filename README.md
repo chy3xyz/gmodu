@@ -29,6 +29,13 @@ $GRACE_BIN run --checked-arith examples/pg_ws_matrix.grace -- --self-test
 GMODU_PG_DSN='postgres://nx3@127.0.0.1:5432/postgres?sslmode=disable' \
   $GRACE_BIN run --checked-arith examples/pg_ws_matrix.grace -- --self-test --pg
 
+# Healing single-Industry-Pack MVP (32 scope routes, manifest precheck, sqlx paging, LLM guard)
+$GRACE_BIN run --checked-arith examples/healing_mvp.grace -- --self-test
+
+# ... plus live PostgreSQL tenant isolation check
+GMODU_PG_DSN='postgres://nx3@127.0.0.1:5432/postgres?sslmode=disable' \
+  $GRACE_BIN run --checked-arith examples/healing_mvp.grace -- --self-test --pg
+
 # Run the reference app
 GMODU_SECRET='your-32-byte-secret' $GRACE_BIN run examples/shop_api.grace -- --port 8080
 
@@ -99,6 +106,10 @@ core  <-  { api, data, runtime }  <-  ai  <-  cli / examples
 | Raft replication / durable policy approvals | `runtime.raft` + `runtime.raft_store` + `runtime.raft_transport` + `runtime.raft_cluster` + `data.durable_state` | Implemented (deterministic multi-node election/snapshot catch-up + SQLite persistence; external network transport is driven by the caller) |
 | `context --module` / `explain-rule` / `ci --json` | `cli.context` + `cli.rules` + `cli.ci_report` | Implemented (public contract summary, rule explanations, bounded JSON report) |
 | FDE EntitySpec / Agent read-only data binding | `cli.entity_spec` + `data.scope_sql` + `gmodu entity-spec` | Implemented (DDL sensitive-column exclusion, tenant column detection, fail-closed `shadow` + `max_risk=read` binding) |
+| SQLx-style tenant query & pagination builder | `data.sqlx` + `examples/healing_mvp/schema.sql` | Implemented (allowlisted identifiers, safe `$N` renumbering, bound LIMIT/OFFSET, fail-closed tenant predicate; no unified driver/ORM) |
+| Multi app scope routes & module-flag gates | `api.app_scope` | Implemented (`admin-api` / `app-api` / `public` scopes, permission enforcement, duplicate & privilege-conflict checks) |
+| Industry Pack Manifest / precheck / install plan | `core.industry_pack` + `examples/healing_mvp/pack_healing.json` | Implemented (fail-closed manifest parsing, table/flag/deny-topic precheck, ordered install plan) |
+| Fail-Closed LLM HTTP/SSE client | `ai.llm_client` | Implemented (OpenAI-compatible JSON, deny-topic Guard, SSE/chunked decode, key-free reporting) |
 
 ## New in 0.8.0
 
