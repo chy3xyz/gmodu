@@ -64,6 +64,16 @@ core  <-  { api, data, runtime }  <-  ai  <-  cli / examples
 | ClusterView / 分布式锁 / 策略包 | `runtime.cluster` + `runtime.dlock` + `ai.policy_bundle` | 读侧路由 + Quorum + fencing token + Ed25519 策略验签 |
 | Raft 复制 / OTLP gRPC 服务端 / 策略审批持久化 | — | 未实现（见 `docs/ARCHITECTURE.md`） |
 
+## 生产加固（基于 Grace v0.5.3 加固补丁）
+
+`package.grace` 与 `tools/ci_check.sh` 默认启用 Grace 生产加固：
+
+- `ffi: .Deny`：根清单与 `std` 依赖均拒绝外部 FFI，`grace audit src/cli/gmodu.grace --strict-ffi` 报告 `0 extern block(s)`；
+- 最小权限 `caps` / `test_caps`：仅授予实际使用的 `[.Stdio, .FsRead, .FsWrite, .NetListen, .NetHttp, .NetTcp, .Clock, .Env]`，新增能力需经最小权限评估；
+- `--checked-arith`：所有 `grace test`、`grace run`、`grace build` 均开启有符号整数溢出陷阱；哈希等有意环绕运算显式用 `.wrapping_mul` 与位掩码（见 `data.cache.hash`）；
+- `NO_COLOR=1`：CI 中 grepping CLI 输出时避免 TTY/颜色干扰；
+- 运行时 trap 自带 `file:line`，便于定位负向用例。
+
 ## 设计边界（诚实说明）
 
 - **预检而非 Zig 编译期 `inline for`**：Grace v0.5.3 没有 `@ast_macro` 或 comptime tuple 展开，`RouteSpec` 表由 `Router.validate()` 与 `gmodu check/doctor` 在接流量前强校验并阻断，等价于 zmodu 的 `doctor` 门而非 `comptime` 报错。

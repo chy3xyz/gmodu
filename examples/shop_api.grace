@@ -368,7 +368,7 @@ fn main() -> i64 {
         return 1
     }
     store_init()
-    var cmd = Cli.new("gmodu-shop", "0.3.0", "gmodu reference modular monolith")
+    var cmd = Cli.new("gmodu-shop", "0.3.1", "gmodu reference modular monolith")
     cmd.opt("port", "p", "8080", "Listen TCP port")
     cmd.flag("self-test", "t", "Run built-in HTTP self-test and exit")
     let _ = cmd.parse()

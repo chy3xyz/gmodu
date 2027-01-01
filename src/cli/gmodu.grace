@@ -33,7 +33,7 @@ use ai.audit
 use ai.evalsuite
 use ai.policy_bundle
 
-const GMODU_VERSION: str = "0.3.0"
+const GMODU_VERSION: str = "0.3.1"
 
 fn owner_layer(path: str) -> str {
     if str.contains(path, "/core/") { return "core" }

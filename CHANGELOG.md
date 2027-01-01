@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.1 (2027-01-01)
+
+- 基于 Grace v0.5.3 生产加固补丁收紧 `package.grace`：`ffi: .Deny`、最小权限 `caps`/`test_caps`（含 `net.Tcp` 供 Redis 客户端）、`std` 依赖 `caps: []`/`ffi: .Deny`。
+- `tools/ci_check.sh` 全链路启用 `--checked-arith`、`grace audit src/cli/gmodu.grace --strict-ffi` 与 `NO_COLOR=1`。
+- 修复 `data.cache.hash` 在 `--checked-arith` 下的有符号乘法溢出：改用 `.wrapping_mul` + 清符号位，避免 `INT64_MIN` 取负 trap。
+- 验收：59/59 用例在 `--checked-arith` 下通过，`shop_api --self-test` 与 `build/gmodu` 通过，audit 0 extern。
+
 ## 0.3.0 (2027-01-01)
 
 - **swarm P2 — 数据与协议**：`data.redis`（RESP2 编解码、GET/SET/DEL/INCR/PING、有界 Pipeline、4 KiB 读缓冲）、`api.grpc`（gRPC 帧、Varint、Protobuf 字段、`grpc-status` trailer）、`api.otlp_export`（ExportTraceServiceRequest wire + `/v1/traces`）、`api.schema`（有界 OpenAPI JSON Schema 构造器）。

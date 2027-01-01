@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
 
+export NO_COLOR=1
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 GRACE_BIN=${GRACE_BIN:-"$ROOT/../grace/build/grace"}
 if [ ! -x "$GRACE_BIN" ]; then
@@ -14,19 +15,22 @@ for f in src/core/*.grace src/api/*.grace src/data/*.grace src/runtime/*.grace s
     "$GRACE_BIN" check "$f" > /dev/null
 done
 
-echo "== unit tests =="
+echo "== capability & FFI audit (strict) =="
+"$GRACE_BIN" audit src/cli/gmodu.grace --strict-ffi
+
+echo "== unit tests (--checked-arith) =="
 for f in tests/*.grace; do
-    "$GRACE_BIN" test "$f" | tail -1
+    "$GRACE_BIN" test --checked-arith "$f" | tail -1
 done
 
 echo "== gmodu ci (doctor + harden + selftest) =="
-"$GRACE_BIN" run src/cli/gmodu.grace -- ci .
+"$GRACE_BIN" run --checked-arith src/cli/gmodu.grace -- ci .
 
-echo "== shop_api end-to-end HTTP self-test =="
-"$GRACE_BIN" run examples/shop_api.grace -- --self-test
+echo "== shop_api end-to-end HTTP self-test (--checked-arith) =="
+"$GRACE_BIN" run --checked-arith examples/shop_api.grace -- --self-test
 
-echo "== build CLI binary =="
+echo "== build CLI binary (--checked-arith) =="
 mkdir -p build
-"$GRACE_BIN" build src/cli/gmodu.grace -o build/gmodu
+"$GRACE_BIN" build --checked-arith src/cli/gmodu.grace -o build/gmodu
 
 echo "ALL CHECKS PASSED"

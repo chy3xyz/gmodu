@@ -14,10 +14,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build Grace v0.5.3 compiler
+        # Hardened gates (--checked-arith, ffi: .Deny, audit --strict-ffi, NO_COLOR)
+        # are verified with the v0.5.3 production-hardening patch set; override
+        # GRACE_REPO/GRACE_REF to point CI at a branch carrying those patches.
+        env:
+          GRACE_REPO: ${{ vars.GRACE_REPO || 'https://github.com/egoist/grace.git' }}
+          GRACE_REF: ${{ vars.GRACE_REF || 'v0.5.3' }}
         run: |
-          git clone --depth 1 --branch v0.5.3 https://github.com/egoist/grace.git ../grace
+          git clone --depth 1 --branch "$GRACE_REF" "$GRACE_REPO" ../grace
           sh ../grace/bootstrap/build.sh
       - name: Run gmodu CI gate
         env:
           GRACE_BIN: ../grace/build/grace
+          NO_COLOR: "1"
         run: sh tools/ci_check.sh

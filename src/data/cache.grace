@@ -41,10 +41,11 @@ impl ShardedCache {
         var h: i64 = 2166136261
         var i: i64 = 0
         while i < str.len(key) {
-            h = (h ^ str.byte_at(key, i)) * 16777619
+            h = (h ^ str.byte_at(key, i)).wrapping_mul(16777619)
             i += 1
         }
-        if h < 0 { -h } else { h }
+        // Clear sign bit instead of negating, so INT64_MIN never traps under --checked-arith.
+        h & 0x7FFFFFFFFFFFFFFF
     }
 
     fn shard_of(self, key: str) -> i64 {
