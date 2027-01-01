@@ -73,6 +73,12 @@ core  <-  { api, data, runtime }  <-  ai  <-  cli / examples
 | ClusterView / 分布式锁 / 策略包 | `runtime.cluster` + `runtime.dlock` + `ai.policy_bundle` | 读侧路由 + Quorum + fencing token + Ed25519 策略验签 |
 | Raft 复制 / OTLP gRPC 服务端 / 策略审批持久化 | — | 未实现（见 `docs/ARCHITECTURE.md`） |
 
+## 0.7.0 新增能力
+
+- **Raft RPC 传输**：`runtime.raft_transport` 提供 `RequestVote`/`AppendEntries`/`Heartbeat`/`InstallSnapshot` JSON 编解码、`handle_rpc_with_stats` 状态机分发、确定性心跳节奏与带超时的 TCP 发送（失败优雅降级）。
+- **HTTP/2 gRPC 服务端**：`api.grpc_server` 基于 `std.h2.H2ServerConn` 实现 unary 方法注册、5 字节帧分发、`grpc-status` trailer 与每连接 16 请求上限的 `serve_one_tcp`。
+- **OTLP 采样与 KMS Provider**：`api.sampling` 提供 always_on/off 与确定性 `trace_id_ratio`（千分比 + 有界 `max_traces`）；`ai.kms` 提供环境变量与密封清单 provider（密钥准入 + kid 白名单，统计信息永不输出明文）。`shop_api` 用采样门禁控制 span 写入，用密封清单 provider 管理签名密钥。
+
 ## 0.6.0 新增能力
 
 - **Raft 持久化与快照**：`runtime.raft_store` 将 term/投票/commit/日志/快照写入 SQLite（`gmodu_raft_log`/`gmodu_raft_meta`/`gmodu_raft_snapshot`），支持 `to_bytes`/`from_bytes` 重启恢复与日志压缩；`shop_api` 订单事件同时落持久化日志。

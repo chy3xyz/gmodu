@@ -40,6 +40,8 @@ use api.otlp_export
 use api.timeout
 use api.extract
 use api.validator
+use api.grpc_server
+use api.sampling
 use data.migrate
 use data.durable_state
 use data.repository
@@ -55,9 +57,11 @@ use runtime.cluster
 use runtime.guardrails
 use runtime.raft
 use runtime.raft_store
+use runtime.raft_transport
 use cli.entity_spec
 use ai.guard
 use ai.keyring
+use ai.kms
 use ai.policy_bundle
 use ai.audit
 use ai.evalsuite
@@ -86,11 +90,27 @@ static mut g_keyring: keyring.KeyRing = 0
 static mut g_raft: raft.RaftNode = 0
 static mut g_entity_spec: str = ""
 static mut g_otlp_host: str = ""
+static mut g_sampling: sampling.SamplingPolicy = 0
+static mut g_kms: kms.KmsProvider = 0
+static mut g_transport: raft_transport.TransportStats = 0
+static mut g_grpc: grpc_server.GrpcService = 0
 static mut g_policy_ok: bool = false
 static mut g_policy_mode: str = ""
 
 fn on_order_created(ev: Event) {
     g_events.push(ev.key + ":" + ev.payload)
+}
+
+fn grpc_health(_b: Bytes) -> grpc_server.GrpcReply {
+    var out = Bytes.new()
+    out.push_str("{\"status\":\"ok\"}")
+    grpc_server.GrpcReply { status: grpc_server.GRPC_OK, body: out }
+}
+
+fn grpc_runtime(_b: Bytes) -> grpc_server.GrpcReply {
+    var out = Bytes.new()
+    out.push_str("{\"service\":\"gmodu-shop\"}")
+    grpc_server.GrpcReply { status: grpc_server.GRPC_OK, body: out }
 }
 
 fn build_graph() -> ModuleGraph {
@@ -105,6 +125,10 @@ fn build_graph() -> ModuleGraph {
 
 fn store_init(take secret_key: str) {
     assert validate_secret(secret_key, 32)
+    var manifest = StringBuilder.new()
+    manifest.push_str("k1|")
+    manifest.push_str(secret_key)
+    let kms_manifest = manifest.finish()
     g_secret = secret_key
     g_secret_ok = true
     g_keyring = keyring.KeyRing.new()
@@ -122,6 +146,13 @@ fn store_init(take secret_key: str) {
     order_cols.push("title")
     g_entity_spec = entity_spec.spec_json(entity_spec.build_entity_spec("orders", order_cols))
     g_otlp_host = sys.env("GMODU_OTLP_HOST") ?? ""
+    g_kms = kms.from_sealed_manifest(kms_manifest)
+    assert str.len(kms.active(g_kms)) > 0
+    g_sampling = sampling.SamplingPolicy.new("trace_id_ratio", 1000, 10000)
+    g_transport = raft_transport.TransportStats { sent: 0, received: 0, rejected: 0, heartbeats: 0 }
+    g_grpc = grpc_server.GrpcService.new()
+    g_grpc.register("/gmodu.health/Check", grpc_health)
+    g_grpc.register("/gmodu.runtime/Stats", grpc_runtime)
     g_lease_token = durable_state.acquire_lease(g_db, "shop-api-leader", "shop-api", 60000, time.unix_ms())
     assert g_lease_token > 0
     g_timeout = timeout.TimeoutBudget.new(2000, 5000, 10000, 65536)
@@ -202,6 +233,11 @@ fn h_runtime(_req: Request) -> Response {
     jb.kv_raw("keyring", g_keyring.stats_json())
     jb.kv_str("otlp_host", g_otlp_host)
     jb.kv_raw("entity_spec", g_entity_spec)
+    jb.kv_raw("sampling", g_sampling.stats_json())
+    jb.kv_raw("kms", kms.stats_json(g_kms))
+    jb.kv_raw("raft_transport", raft_transport.stats_json(g_transport))
+    jb.kv_i64("grpc_health_idx", g_grpc.find("/gmodu.health/Check"))
+    jb.kv_i64("grpc_runtime_idx", g_grpc.find("/gmodu.runtime/Stats"))
     jb.kv_raw("supervisor", g_sup.stats_json())
     jb.kv_raw("hotbus", g_hot.stats_json())
     jb.kv_raw("pool", g_pool.stats_json())
@@ -322,7 +358,9 @@ fn h_ai_propose(req: Request) -> Response {
     let d = g_guard.evaluate_str(pid, tool, risk, "orders", "{}", time.unix_sec())
     g_guard.revoke(pid)
     let _ = g_audit.append(audit.AuditEntry.new(time.unix_sec(), "agent", tool, d.verdict, pid))
-    let _ = g_traces.finish(span, time.unix_ms(), tracing.STATUS_OK)
+    if g_sampling.should_sample(span.trace_id) {
+        let _ = g_traces.finish(span, time.unix_ms(), tracing.STATUS_OK)
+    }
     var jb = JsonBuilder.new()
     jb.begin_obj()
     jb.kv_str("verdict", d.verdict)
@@ -514,6 +552,9 @@ fn self_test() -> i64 {
     assert final_rt.status() == 200
     assert final_rt.body().contains("\"log_entries\":1")
     assert final_rt.body().contains("readable_columns")
+    assert final_rt.body().contains("\"grpc_health_idx\":0")
+    assert final_rt.body().contains("\"loaded\":1")
+    assert final_rt.body().contains("\"sampled\":2")
 
     println("gmodu shop_api self-test passed: auth/RBAC/tenant/outbox/AI guard/durable approvals/timeout/lease/raft-store/entity-spec/keyring rotation/metrics/OTLP verified on port $port")
     0
@@ -526,7 +567,7 @@ fn main() -> i64 {
         eprintln(graph.report())
         return 1
     }
-    var cmd = Cli.new("gmodu-shop", "0.6.0", "gmodu reference modular monolith")
+    var cmd = Cli.new("gmodu-shop", "0.7.0", "gmodu reference modular monolith")
     cmd.opt("port", "p", "8080", "Listen TCP port")
     cmd.flag("self-test", "t", "Run built-in HTTP self-test and exit")
     let _ = cmd.parse()

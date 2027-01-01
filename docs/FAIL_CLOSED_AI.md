@@ -55,3 +55,7 @@ gmodu policy check bundle.json    # 验签失败返回退出码 1
 ## 7. EntitySpec 与 Agent 绑定
 
 `gmodu entity-spec <schema.sql>` 从 SQL 生成只读、按租户隔离的 `EntitySpec`（`readable_columns` 自动排除 `password`/`secret`/`token`/`hash` 等敏感列）与 fail-closed Agent 绑定（`mode: shadow`、`max_risk: read`、`tenant_scope`、`allow_tools: read:<table>`）。结合 `data.scope_sql.render_scoped` 的 `$N` 重编号，业务参数与租户条件不会撞号，避免把参数误绑进租户过滤。
+
+## 8. 采样与密钥来源
+
+`api.sampling.SamplingPolicy` 提供 `always_on` / `always_off` / `trace_id_ratio`（FNV-1a 千分比）与有界 `max_traces`，`shop_api` 在写 `TraceLog` 前执行采样门禁。`ai.kms.KmsProvider` 从环境变量或密封清单加载密钥并按 `core.secret` 准入，`stats_json` 仅输出 `kind`/`source`/`active_kid`/`loaded`/`rejected`，绝不泄漏密钥明文（外部云 KMS/HSM 网络后端仍属 P3-d）。

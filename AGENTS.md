@@ -46,6 +46,8 @@
 | 多段 SQL 组合走 `data.scope_sql.render_scoped` 自动重编号 `$N`，避免参数撞号 | 手工拼接 `scope` 导致 `$1` 覆盖业务参数或绑定进租户条件 |
 | 多租户读写走 `data.repository.find_tenant/update_tenant/delete_tenant` | 只按 `id` 查询/更新而未带租户条件 |
 | 生成 Agent 数据绑定走 `gmodu entity-spec`，敏感列不得进入可读视图 | 把 `password_hash`/`token` 等列暴露给模型或 Agent 工具 |
+| 密钥来源走 `ai.kms` provider（env/sealed），诊断输出只含元数据 | 在日志/统计中打印密钥明文或直接读未校验 env |
+| 高流量 span 经 `api.sampling` 确定性采样与有界上限 | 无上限记录每个 trace 导致内存膨胀 |
 | `take` 转移含 RAII handle 的 struct（如 `ModuleGraph`） | 把 `Vec`/`StrVec`/`Dict` 容器按值嵌入多个 struct 并重复 drop |
 | 密钥从 `sys.env("GMODU_SECRET")` 读取 | 源码硬编码 `sk-` 类密钥（`gmodu harden` 阻断） |
 | 纯函数默认无 `with` 能力；I/O 显式声明 `with fs.Read` | 隐式依赖环境能力（编译报 `unhandled_effect`） |

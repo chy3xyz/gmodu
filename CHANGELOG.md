@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.0 (2027-01-01)
+
+- **swarm P3-c 三轨并行**：
+  - `runtime.raft_transport`：Raft RPC（Vote/Append/Heartbeat/Snapshot）JSON 编解码、`handle_rpc_with_stats` 状态分发、确定性心跳调度与带超时 TCP 发送。
+  - `api.grpc_server`：基于 `std.h2.H2ServerConn` 的 unary gRPC 服务端（方法注册表、帧分发、`grpc-status` trailer、每连接 16 请求上限）。
+  - `api.sampling` + `ai.kms`：确定性 trace_id_ratio/上限采样；env/密封清单 kid 密钥 provider（强度准入、白名单、统计脱敏）。
+- **主线集成**：`shop_api` 用采样门禁控制 span 写入、由密封清单 provider 管理签名密钥，并在 `/runtime` 输出采样/KMS/Raft 传输/gRPC 服务状态；版本升 0.7.0。
+- 验收：29 个测试文件 161/161 用例在 `--checked-arith` 下通过，`doctor` 51 / `harden` 82 / `check-sql` 53 文件 0 issue，`gmodu ci: PASS`。
+
 ## 0.6.0 (2027-01-01)
 
 - **swarm P3-b 三轨并行**：
