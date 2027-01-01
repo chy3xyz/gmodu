@@ -20,8 +20,8 @@ fn make_req(take method: str, take path: str, take hdrs: str, take body: Bytes, 
     }
 }
 
-fn echo_reply(take payload: Bytes) -> grpc_server.GrpcReply {
-    grpc_server.GrpcReply { status: 0, body: payload }
+fn echo_reply(payload: Bytes) -> grpc_server.GrpcReply {
+    grpc_server.GrpcReply { status: 0, body: payload.slice_copy(0, payload.len()) }
 }
 
 fn prefix_reply(payload: Bytes) -> grpc_server.GrpcReply {
@@ -31,8 +31,8 @@ fn prefix_reply(payload: Bytes) -> grpc_server.GrpcReply {
     grpc_server.GrpcReply { status: 0, body: out }
 }
 
-fn internal_reply(take payload: Bytes) -> grpc_server.GrpcReply {
-    grpc_server.GrpcReply { status: 13, body: payload }
+fn internal_reply(payload: Bytes) -> grpc_server.GrpcReply {
+    grpc_server.GrpcReply { status: 13, body: payload.slice_copy(0, payload.len()) }
 }
 
 fn sample_service() -> grpc_server.GrpcService {

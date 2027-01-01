@@ -76,12 +76,15 @@ impl Router {
             eprintln("gmodu route preflight failed:\n" + err)
             return false
         }
-        g_routes = self.routes
+        // Move fields out of `self` explicitly: a plain field read into a static
+        // does not transfer ownership, so the compiler's drop of `self` would
+        // free the very buffers now held by the globals (use-after-free).
+        g_routes = take self.routes
         g_findings = validate_routes(g_routes)
-        g_catalog = self.catalog
-        g_limiter = self.limiter
-        g_secret = self.secret
-        g_audience = self.audience
+        g_catalog = take self.catalog
+        g_limiter = take self.limiter
+        g_secret = take self.secret
+        g_audience = take self.audience
         g_max_body = self.max_body_bytes
         g_denied = 0
         var i: i64 = 0
