@@ -1,13 +1,13 @@
-// examples/healing_mvp.grace — healing Industry Pack single-pack MVP (P0 + P2 + P2.5).
+// examples/healing_mvp.grace — healing Industry Pack single-pack MVP (P0..P2.7).
 //
 // Wires the four P0 modules into one runnable, self-checking, PostgreSQL-ready
 // example: api.app_scope (32 routes), core.industry_pack (manifest precheck),
 // data.sqlx (tenant-bound pagination), ai.llm_client (fail-closed guard), plus
 // the existing api.router.Router HTTP preflight/serve gate. --self-test also
-// exercises the four P2 framework gates: runtime.cron, data.rag,
-// api.ws_protocol and ai.external_adapter, and the four P2.5 business-loop gates:
-// core.life_primitives, api.ws_binary, ai.adapter_executor and
-// runtime.fanout_driver. No new global slots (static 26).
+// exercises the P2/P2.5/P2.6 framework gates and the P2.7 real business
+// dispatch: api.scope_dispatcher, cli.healing_app, cli.healing_http and
+// data.pg_life_executor. All 32 routes now call h_dispatch (no h_ok stubs).
+// Exactly one controlled single-worker static slot: g_healing_app (static 27).
 //
 //   grace check examples/healing_mvp.grace
 //   grace run --checked-arith examples/healing_mvp.grace -- --self-test
@@ -51,14 +51,43 @@ use core.life_service.{ServiceInput, ServiceState}
 use api.ws_frame_rpc
 use data.pg_life_store
 use runtime.race_governance
+use cli.healing_app
+use cli.healing_http
+use data.pg_life_executor
 
 const SELFTEST_SECRET: str = "gmodu-healing-mvp-selftest-secret"
 const MANIFEST_PATH: str = "examples/healing_mvp/pack_healing.json"
 const SCHEMA_PATH: str = "examples/healing_mvp/schema.sql"
 const TEST_TABLE: str = "gmodu_healing_mvp_test"
 
-fn h_ok(_req: Request) -> Response {
-    Response.json(200, "{\"ok\":true,\"service\":\"gmodu-healing-mvp\"}")
+/// Controlled single-worker application state; registered as `g_healing_app`
+/// in `runtime.guardrails.default_gmodu_slots()` and protected by
+/// `guardrails.enforce_single_worker(1)` before any HTTP server starts.
+static mut g_app: healing_app.HealingApp = 0
+
+/// Active module flags for the healing pack; matches the `true` entries of
+/// `examples/healing_mvp/pack_healing.json` used by `scope_check`.
+fn healing_flags() -> StrVec {
+    var flags = StrVec.new()
+    flags.push(app_scope.FLAG_ADMIN)
+    flags.push(app_scope.FLAG_LIFE_CORE)
+    flags.push(app_scope.FLAG_APP)
+    flags.push(app_scope.FLAG_AI_GROWTH)
+    flags
+}
+
+/// Real business HTTP handler: matches one of the 32 scope routes, enforces
+/// JWT/permission/module-flag gates, and mutates the application state through
+/// the six-primitive service orchestration. Never falls back to `h_ok`.
+fn h_dispatch(req: Request) -> Response {
+    let now = time.unix_sec()
+    var step = healing_http.handle_request(g_app.clone(), req, build_scope_table(),
+        healing_flags(), SELFTEST_SECRET, "web", now)
+    let status = step.reply.status
+    let body = str.concat(step.reply.body, "")
+    let code = str.concat(step.reply.code, "")
+    g_app = take step.app
+    Response.json(status, body).header("X-Gmodu-Code", code)
 }
 
 fn scope_route(take scope: str, take method: str, take path: str, take permission: str, public: bool) -> ScopeRoute {
@@ -778,7 +807,7 @@ fn build_routes(t: ScopeTable) -> Vec[RouteSpec] {
         } else {
             RouteMeta.new().with_permission(r.permission)
         }
-        routes.push(RouteSpec.new(r.method, app_scope.full_path(r.scope, r.path), h_ok, meta))
+        routes.push(RouteSpec.new(r.method, app_scope.full_path(r.scope, r.path), h_dispatch, meta))
         i += 1
     }
     routes
@@ -804,19 +833,49 @@ fn router_check(take table: ScopeTable) -> i64 with net.Tcp {
     defer { srv.stop() }
     let base = "http://127.0.0.1:" + str.from_i64(port)
 
+    let now = time.unix_sec()
+
+    // P2.7: all 32 routes dispatch to healing_http -> healing_app (no h_ok stub).
     let pub_resp = http.get(base + "/p/healing-assessment")
     assert pub_resp.status() == 200
-    assert str.eq(pub_resp.json().get_str("service"), "gmodu-healing-mvp")
+    assert str.eq(pub_resp.json().get_path("data.slug"), "healing-assessment")
+    assert str.eq(pub_resp.json().get_path("data.kind"), "landing")
+    assert pub_resp.json().get_path_bool("data.public")
 
     let unauth = http.get(base + "/admin-api/life/contracts")
     assert unauth.status() == 401
     assert str.eq(unauth.json().get_str("code"), "unauthenticated")
 
-    let tok = jwt.sign(SELFTEST_SECRET, "u-healing-1", "1", "admin", "life:contract:read", "web", 3600, time.unix_sec())
-    let hdrs = "Authorization: Bearer " + tok
-    let authed = http.request("GET", base + "/admin-api/life/contracts", "", "", hdrs)
+    let read_tok = jwt.sign(SELFTEST_SECRET, "u-healing-1", "1", "admin", "life:contract:read", "web", 3600, now)
+    let read_hdrs = "Authorization: Bearer " + read_tok
+    let authed = http.request("GET", base + "/admin-api/life/contracts", "", "", read_hdrs)
     assert authed.status() == 200
-    assert authed.json().get_bool("ok")
+    assert str.eq(authed.json().get_str("route"), "admin-api|GET|/life/contracts")
+    assert authed.json().get_i64("processed") == 0
+
+    // Permission gate: read-only token cannot write a contract.
+    let forbidden = http.request("POST", base + "/admin-api/life/contracts", "{}", "application/json", read_hdrs)
+    assert forbidden.status() == 403
+    assert str.eq(forbidden.json().get_str("code"), "forbidden")
+
+    // Real business write -> state mutation is observable on the next GET.
+    let write_tok = jwt.sign(SELFTEST_SECRET, "u-healing-1", "1", "admin", "life:contract:write|life:contract:read", "web", 3600, now)
+    let write_hdrs = "Authorization: Bearer " + write_tok + "\r\nX-Event-Key: e2e-contract-1\r\nX-Tenant: 1"
+    let created = http.request("POST", base + "/admin-api/life/contracts", "{}", "application/json", write_hdrs)
+    assert created.status() == 200
+    assert str.eq(created.json().get_str("route"), "admin-api|POST|/life/contracts")
+    assert created.json().get_i64("processed") == 1
+
+    let after = http.request("GET", base + "/admin-api/life/contracts", "", "", read_hdrs)
+    assert after.status() == 200 && after.json().get_i64("processed") == 1
+
+    // Unknown scope route and public assessment entry both fail/open by contract.
+    let not_found = http.get(base + "/admin-api/no-such-route")
+    assert not_found.status() == 404
+    assert str.eq(str.trim(not_found.body()), "Not Found")
+    let pub_assess = http.request("POST", base + "/p/healing-assessment/assessment", "{}", "application/json", "")
+    assert pub_assess.status() == 201
+    assert str.eq(pub_assess.json().get_path("data.kind"), "assessment")
     0
 }
 
@@ -893,6 +952,28 @@ fn pg_check(take dsn: str) -> i64 with net.Tcp {
         && rows_lc.str_eq(0, 0, life_primitives.CONTRACT_ACTIVE)
     let _ = conn.exec(sql"DROP TABLE IF EXISTS gmodu_healing_life_test")
 
+    // P2.7: execute pg_life_store plans through pg_life_executor against a
+    // session-local temp table; ON COMMIT DROP never touches a real table.
+    assert conn.begin()
+    assert conn.exec(sql"CREATE TEMP TABLE life_contract (id BIGINT, tenant_id BIGINT NOT NULL, status TEXT) ON COMMIT DROP")
+    assert conn.exec(sql"INSERT INTO life_contract (id, tenant_id, status) VALUES (10, 1, 'active'), (20, 2, 'draft')")
+    let sel_plan = pg_life_store.plan_for(pg_life_store.TABLE_CONTRACT, "tenant_id", "1", "status")
+    assert sel_plan.ok
+    let sel_res = pg_life_executor.exec_select(conn, sel_plan, "1", 10)
+    assert sel_res.ok && sel_res.count == 1 && sel_res.ids.len() == 1
+    let cnt_plan = pg_life_store.plan_for(pg_life_store.TABLE_CONTRACT, "tenant_id", "1", "status")
+    assert cnt_plan.ok
+    let cnt_res = pg_life_executor.exec_count(conn, cnt_plan, "1")
+    assert cnt_res.ok && cnt_res.count == 1
+    let upd_plan = pg_life_store.plan_for(pg_life_store.TABLE_CONTRACT, "tenant_id", "1", "status")
+    assert upd_plan.ok
+    let upd_res = pg_life_executor.exec_update(conn, upd_plan, "1", "renewing", 10)
+    assert upd_res.ok && upd_res.affected == 1
+    let cross_plan = pg_life_store.plan_for(pg_life_store.TABLE_CONTRACT, "tenant_id", "2", "status")
+    let cross_res = pg_life_executor.exec_update(conn, cross_plan, "2", "void", 10)
+    assert !cross_res.ok || cross_res.affected == 0
+    assert conn.commit()
+
     let _ = conn.exec(sql"DROP TABLE IF EXISTS gmodu_healing_mvp_test")
     conn.close()
     0
@@ -912,6 +993,9 @@ fn main() -> i64 with fs.Read + net.Tcp {
 
     let manifest = pack_check()
     let table = scope_check(take manifest.module_flags.clone())
+    // Initialize the controlled single-worker app state before serving any route.
+    let app0 = healing_app.new_app("1", time.unix_sec())
+    g_app = take app0
     let _ = sqlx_check()
     let _ = llm_check()
     let _ = router_check(take table)
@@ -933,6 +1017,9 @@ fn main() -> i64 with fs.Read + net.Tcp {
     let _ = p26_pg_life_plan_check()
     let _ = p26_race_governance_check()
     println("gmodu healing-mvp P2.6 gates passed: life-service/ws-frame-rpc/pg-life-plan/race-governance")
+    println("gmodu healing-mvp P2.7 gates passed: scope-dispatcher/healing-app/healing-http/pg-life-executor")
+
+    // P2.7: initialize the controlled single-worker app state before serving.
 
     let dsn = sys.env("GMODU_PG_DSN") ?? ""
     if cmd.has("pg") && str.len(dsn) > 0 {

@@ -152,6 +152,7 @@ pub fn default_gmodu_slots() -> StrVec {
     raw.push("g_policy_mode")
     raw.push("g_pg_pool")
     raw.push("g_ws_hub")
+    raw.push("g_healing_app")
     dedup_slots(raw)
 }
 

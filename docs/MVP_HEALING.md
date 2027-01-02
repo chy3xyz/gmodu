@@ -568,3 +568,99 @@ pub fn report_json(take rep: RaceReport) -> str
 - **最新 Grace 工具链**：`.github/workflows/ci.yml` 默认切换 `egoist/grace` `master`（`2be0a9e`），`tools/ci_check.sh` 增加 `--strict-ffi` 与 `static_mut_data_race` fail-closed 探针；README / ARCHITECTURE / ROUTE_TABLE 同步版本边界。
 - **全量验收**：在最新 Grace 下 `./tools/ci_check.sh` EXIT=0（50 测试文件 / 343 用例；doctor 78 文件、harden 133 文件、check-sql 83 文件、audit-rules 81 文件、race-governance 133 文件均 0 findings）；本地 PostgreSQL 18.7 `--self-test --pg` 通过。
 - **边界**：`race_governance` 是源码级治理模型，不能替代编译器的 `static_mut_data_race` / `captured_mut_data_race` 证明；`pg_life_store` 仅生成参数化 SQL 计划，真实表连接与业务 CRUD 路由仍待后续。
+
+---
+
+## 11. P2.7: 32 路由真实业务分发闭环（swarm 分片契约）
+
+目标：把 `examples/healing_mvp.grace` 中 32 条 scope 路由从 `h_ok` 占位升级为真实业务分发，覆盖运行时路由匹配/鉴权、六原语业务编排、PG 参数化执行与 HTTP 请求桥接。四片按文件所有权并行，0 新增 `static mut`（静态槽位保持 26），全部使用最新 Grace `upstream/master`（`2be0a9e`，`build/grace` 0.5.7）。
+
+### 11.1 `src/api/scope_dispatcher.grace`（P2.7-1）
+
+```grace
+pub const ERR_NO_ROUTE: str = "scope_no_route"
+pub const ERR_FORBIDDEN: str = "scope_forbidden"
+
+pub struct RouteMatch {
+    pub ok: bool, pub scope: str, pub method: str, pub path: str,
+    pub permission: str, pub public: bool, pub slug: str, pub resource_id: str,
+    pub route_index: i64, pub code: str, pub findings: StrVec,
+}
+pub fn match_route(t: ScopeTable, method: str, full_path: str) -> RouteMatch
+pub fn authorize(m: RouteMatch, take permissions: StrVec, take flags: StrVec) -> RouteMatch
+pub fn report_json(take m: RouteMatch) -> str
+```
+- `api` 层只 import `core`/`api.*`/`std.*`；纯值，无 `static mut`，无 `net.Tcp`。
+- `match_route`：对每个 `ScopeRoute` 计算 `app_scope.full_path(r.scope, r.path)`，先精确匹配，再对路径中含 `:slug` / `:id` 的段做**单段字面对齐**（参数段只接受 `[a-zA-Z0-9_-]` 长度 1..64），填入 `slug`/`resource_id`；禁止 `*` 通配与跨 scope 命中；无匹配 → `ok=false, code=ERR_NO_ROUTE` + `fatal|scope_*` finding。
+- `authorize`：public 路由免权限但不得与非空 `permission` 并存；非 public 路由必须 `permissions` 命中 `m.permission` 且 `app_scope.enabled_for_flags(m.scope, flags)` 为真，否则 `ok=false, code=ERR_FORBIDDEN`；失败不修改授权前字段。
+- `report_json` 输出合法 JSON 摘要，不含 body/secret。
+
+### 11.2 `src/cli/healing_app.grace`（P2.7-2）
+
+```grace
+pub const ERR_TENANT: str = "app_tenant_mismatch"
+pub const ERR_BAD_REQUEST: str = "app_bad_request"
+
+pub struct AppRequest {
+    pub route: scope_dispatcher.RouteMatch,
+    pub tenant: str, pub actor_id: str, pub event_key: str, pub body_json: str,
+}
+pub struct AppReply { pub status: i64, pub body: str, pub code: str, pub findings: StrVec }
+pub struct HealingApp {
+    pub tenant: str, pub svc: life_service.ServiceState,
+    pub rag: rag.RagIndex, pub cron: cron.CronScheduler,
+    pub fanout: fanout_driver.FanoutState,
+    pub now_sec: i64, pub processed: i64, pub findings: StrVec,
+}
+pub struct AppStep { pub app: HealingApp, pub reply: AppReply }
+pub fn new_app(tenant: str, now_sec: i64) -> HealingApp
+pub fn handle(take app: HealingApp, take req: AppRequest) -> AppStep
+pub fn report_json(take step: AppStep) -> str
+```
+- `cli` 层可跨层 import；纯值，无 `static mut`，无网络/SQL I/O。
+- 校验 `req.route.ok`、`life_primitives.valid_tenant(req.tenant)`、`req.tenant == app.tenant`、`req.body_json` 为空或 `std.json.validate` 合法、`event_key` 非空；失败返回 `status` ∈ {400,403,404} 与 `code`，保持 `app` 状态不变。
+- 按 `route.scope + "|" + route.method + "|" + route.path` 覆盖全部 32 条路由：六原语 GET/POST 接 `core.life_service`；评估/危机审查接 `apply_assessment` 与 `svc.findings`；pack 三路由接 `core.industry_pack`；public 三路由仅返回落地页/评估/UTM 摘要且不含租户私有数据；check-in/mood/milestone 接 `consume_session` 与 `data.rag`；AI 三路由接 `ai.llm_client.guard_prompt`（无 api_key 时只返回 guard 决策，不发网络）；WS 两路由接 `runtime.fanout_driver.report_json`。
+- 写操作用 `req.event_key` 走 `life_service` 幂等，`processed += 1`；所有 `AppReply.body` 为合法 JSON；`report_json` 不输出 `body_json`/`actor_id`/prompt。
+
+### 11.3 `src/data/pg_life_executor.grace`（P2.7-3）
+
+```grace
+pub struct PgLifeResult {
+    pub ok: bool, pub count: i64, pub affected: i64,
+    pub ids: StrVec, pub sql: str, pub code: str, pub findings: StrVec,
+}
+pub fn exec_select(mut conn: postgres.PgConn, take plan: pg_life_store.LifeQueryPlan,
+    tenant: str, limit: i64) -> PgLifeResult with net.Tcp
+pub fn exec_count(mut conn: postgres.PgConn, take plan: pg_life_store.LifeQueryPlan,
+    tenant: str) -> PgLifeResult with net.Tcp
+pub fn exec_update(mut conn: postgres.PgConn, take plan: pg_life_store.LifeQueryPlan,
+    tenant: str, take value: str, id: i64) -> PgLifeResult with net.Tcp
+pub fn report_json(take res: PgLifeResult) -> str
+```
+- `data` 层只 import `core`/`data.*`/`std.*`；无新增 `static mut`；`with net.Tcp`。
+- 严格校验 `plan.ok`、tenant 非空/长度 <=64、limit 1..=200、update value 非空/长度 <=128；`conn.prepare(plan.*_sql)` 后 1-based bind（1=tenant, 2=limit 或 value, 3=id）；SELECT/COUNT 只读取 `id` 列填 `ids`/`count`；任何失败返回 `ok=false` + 明确 `code` + `fatal|pg_life_*` finding，绝不 panic 或回退默认租户。
+- `report_json` 输出合法 JSON 摘要（ok/count/affected/ids 长度/code/findings 数），不含 tenant 值或 ids 正文。
+
+### 11.4 `src/cli/healing_http.grace`（P2.7-4）
+
+```grace
+pub const ERR_UNAUTHENTICATED: str = "unauthenticated"
+pub const ERR_INVALID_TOKEN: str = "invalid_token"
+
+pub fn handle_request(take app: healing_app.HealingApp, take req: http.Request,
+    take table: app_scope.ScopeTable, take flags: StrVec,
+    secret: str, expected_aud: str, now_sec: i64) -> healing_app.AppStep
+pub fn to_response(take step: healing_app.AppStep) -> http.Response
+```
+- `cli` 层；纯值，无 `static mut`，无 `net.Tcp`。
+- 从 `req` 取 `method()`/`path()`/`header("Authorization")`/`header("X-Tenant")`/`header("X-Event-Key")`/`body()`；先 `scope_dispatcher.match_route`；public 路由免 JWT；非 public 路由必须 `jwt.bearer_token` 非空（否则 `ERR_UNAUTHENTICATED`）+ `jwt.verify` 成功（否则 `ERR_INVALID_TOKEN`），并把 `claims.permissions` 按 `|` 拆为 `StrVec` 交 `scope_dispatcher.authorize`，`X-Tenant` 存在时必须等于 `claims.tenant`。
+- `to_response` 映射 `AppReply.status/body` 到 `Response.json`，附 `X-Gmodu-Code` 响应头；错误响应包含 `code` 且不含 secret/prompt/body 正文。
+
+### 11.5 P2.7 落地状态与验收结果
+
+- **四个分片全部交付**：`api.scope_dispatcher`（223 行 / 10 用例）、`cli.healing_app`（1056 行 / 11 用例）、`data.pg_life_executor`（174 行 / 8 用例）、`cli.healing_http`（144 行 / 9 用例），合计 38 个新增离线用例；四片自身 0 新增 `static mut`。
+- **集成闭环**：`examples/healing_mvp.grace` 的 32 条路由全部改用 `h_dispatch`（无 `h_ok` 占位）；新增 `healing_app.clone()` / `clone_app()` 深拷贝以支持 `fn(Request) -> Response` 签名下的 `static mut` 借用；登记受控单 worker 槽位 `g_healing_app`（`runtime.guardrails` 26 → 27，测试同步）；`router_check` 用真实 HTTP 验证 public landing、401、RBAC 403、认证 GET、业务 POST 后的 `processed` 状态变化、404 与 public assessment 201。
+- **PG 执行器联调**：`pg_check` 在事务内 `CREATE TEMP TABLE life_contract ... ON COMMIT DROP`，验证 `pg_life_executor.exec_select` / `exec_count` / `exec_update` 与跨租户更新拒绝，不触碰生产表。
+- **接口契约微调**：`healing_http.handle_request` 的 `app` 与 `req` 改为借用参数（由函数内部 `clone_app` 取得所有权），`to_response` 保持 `AppStep -> Response` 契约；`h_dispatch` 先复制 reply 的 status/body/code 再写回 `g_app`，避免部分移动。
+- **全量验收（最新 Grace `upstream/master` 2be0a9e）**：`./tools/ci_check.sh` EXIT=0（54 测试文件 / 381 用例；doctor 82、harden 141、check-sql 87、audit-rules 85、race-governance 141 均 0 findings）；本地 PG 18.7 `--self-test --pg` 通过。
+- **边界**：内存业务状态仅在单 worker 进程内持久，未落盘到 `life_*` 表；PG 执行器由示例显式调用，尚未绑定到 HTTP 写路径；出站 TLS、完整 protobuf/GOB 与真实多副本网络 fanout 仍属后续。

@@ -95,7 +95,7 @@ test "unregistered static mut slots are rejected with fatal unbounded_global fin
 
 test "default_gmodu_slots is deduplicated and drives the gate report" {
     let slots = default_gmodu_slots()
-    assert slots.len() == 26
+    assert slots.len() == 27
     var seen = StrVec.new()
     var i: i64 = 0
     while i < slots.len() {
@@ -121,11 +121,11 @@ test "default_gmodu_slots is deduplicated and drives the gate report" {
     let rep = policy.gate(1, used)
     assert rep.ok
     assert rep.workers == 1
-    assert rep.static_slots == 26
+    assert rep.static_slots == 27
     assert rep.violations.len() == 0
-    assert str.contains(rep.report(), "static_slots=26")
+    assert str.contains(rep.report(), "static_slots=27")
     assert str.contains(rep.stats_json(), "\"workers\":1")
-    assert str.contains(rep.stats_json(), "\"static_slots\":26")
+    assert str.contains(rep.stats_json(), "\"static_slots\":27")
     assert str.contains(rep.stats_json(), "\"violations\":0")
 }
 

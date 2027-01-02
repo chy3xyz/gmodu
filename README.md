@@ -29,7 +29,7 @@ $GRACE_BIN run --checked-arith examples/pg_ws_matrix.grace -- --self-test
 GMODU_PG_DSN='postgres://nx3@127.0.0.1:5432/postgres?sslmode=disable' \
   $GRACE_BIN run --checked-arith examples/pg_ws_matrix.grace -- --self-test --pg
 
-# Healing single-Industry-Pack MVP (32 scope routes, six-primitives, manifest precheck, sqlx paging, LLM guard, WS binary, adapter HTTP, fanout)
+# Healing single-Industry-Pack MVP (32 live business routes, six-primitives, manifest precheck, sqlx paging, LLM guard, WS binary, adapter HTTP, fanout, PG executor)
 $GRACE_BIN run --checked-arith examples/healing_mvp.grace -- --self-test
 
 # ... plus live PostgreSQL tenant isolation check
@@ -122,6 +122,10 @@ core  <-  { api, data, runtime }  <-  ai  <-  cli / examples
 | WS binary frame operation dispatch | `api.ws_frame_rpc` | Implemented (ACK/FANOUT/STATUS mapping, tenant+room exactness, wildcard rejection, ACK frame encoding) |
 | Six-table tenant SQL plan builder | `data.pg_life_store` | Implemented (allowlisted `life_*` tables, bound `$1..$N` SELECT/COUNT/UPDATE plans, fail-closed tenant gate) |
 | Latest Grace race-freedom governance | `runtime.race_governance` + `gmodu ci` | Implemented (source-level audit modelling `static_mut_data_race` / `captured_mut_data_race`; 7th CI gate) |
+| Runtime scope route matching & authorization | `api.scope_dispatcher` | Implemented (exact + single-segment `:slug`/`:id` matching, public/permission/module-flag fail-closed gate) |
+| 32-route healing business application | `cli.healing_app` | Implemented (all 32 routes dispatch to six-primitive service, assessment/crisis, pack, RAG/cron/AI guard/fanout; idempotent, redacted) |
+| Fail-closed HTTP request bridge | `cli.healing_http` | Implemented (JWT verify, tenant & permission gates, `X-Gmodu-Code` header; no `h_ok` stubs remain) |
+| Parameterized PG life SQL executor | `data.pg_life_executor` | Implemented (1-based binding for `pg_life_store` SELECT/COUNT/UPDATE plans, tenant-exact, fail-closed) |
 
 ## New in 0.8.0
 
