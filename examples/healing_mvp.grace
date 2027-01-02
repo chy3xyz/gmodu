@@ -46,6 +46,11 @@ use core.life_primitives
 use api.ws_binary
 use ai.adapter_executor
 use runtime.fanout_driver
+use core.life_service
+use core.life_service.{ServiceInput, ServiceState}
+use api.ws_frame_rpc
+use data.pg_life_store
+use runtime.race_governance
 
 const SELFTEST_SECRET: str = "gmodu-healing-mvp-selftest-secret"
 const MANIFEST_PATH: str = "examples/healing_mvp/pack_healing.json"
@@ -648,6 +653,121 @@ fn p25_fanout_check() -> i64 {
     0
 }
 
+fn svc_input(take key: str, take payload: str) -> ServiceInput {
+    ServiceInput {
+        tenant: "t1", event_key: key, actor_id: "u-healing-1", payload_json: payload,
+    }
+}
+
+fn healthy_service_state() -> ServiceState {
+    var st = life_service.new_state("t1")
+    st = life_service.apply_lead(st, svc_input("lead_1", "{\"utm\":\"organic\"}"))
+    st = life_service.apply_assessment(st, svc_input("assess_1", "{\"risk\":\"low\"}"), 35, false)
+    st = life_service.activate_contract(st, svc_input("contract_1", "{}"))
+    st = life_service.consume_session(st, svc_input("session_1", "{\"mood\":\"calm\"}"), 2)
+    st = life_service.settle_billing(st, svc_input("bill_1", "{}"), 1700000100)
+    st
+}
+
+/// P2.6-1: six-primitive service orchestration with idempotency and crisis block.
+fn p26_life_service_check() -> i64 {
+    let fresh = life_service.new_state("t1")
+    assert fresh.findings.len() == 0 && fresh.processed == 0
+
+    let st = healthy_service_state()
+    assert st.processed == 5 && st.findings.len() == 0
+    assert str.eq(st.contract.status, life_primitives.CONTRACT_ACTIVE)
+    assert str.eq(st.billing.status, life_primitives.BILLING_PAID)
+    assert st.entitlement.used_units == 2
+
+    let dup = life_service.consume_session(st, svc_input("session_1", "{}"), 1)
+    assert dup.processed == 5 && dup.findings.len() > 0
+    let cross = ServiceInput {
+        tenant: "t2", event_key: "cross_1", actor_id: "u-other", payload_json: "{}",
+    }
+    let wrong = life_service.consume_session(healthy_service_state(), cross, 1)
+    assert wrong.processed == 5 && wrong.findings.len() > 0
+
+    var crisis = life_service.new_state("t1")
+    crisis = life_service.apply_lead(crisis, svc_input("c_lead", "{}"))
+    crisis = life_service.apply_assessment(crisis, svc_input("c_assess", "{}"), 92, true)
+    let blocked = life_service.activate_contract(crisis, svc_input("c_contract", "{}"))
+    assert blocked.findings.len() > 0 && str.eq(blocked.contract.status, life_primitives.CONTRACT_DRAFT)
+
+    let rep = life_service.report_json(healthy_service_state())
+    assert json_valid(rep) && !str.contains(rep, "organic") && !str.contains(rep, "calm")
+    0
+}
+
+fn ping_frame() -> ws_binary.BinaryFrame {
+    ws_binary.BinaryFrame {
+        kind: ws_binary.FRAME_ENVELOPE, seq: 12, tenant: "t1", room: "healing:t1",
+        payload: "app-api|ping|{}", findings: StrVec.new(),
+    }
+}
+
+/// P2.6-2: WS binary frame business dispatch and ACK encoding.
+fn p26_ws_frame_rpc_check() -> i64 {
+    let f = ws_binary.BinaryFrame {
+        kind: ws_binary.FRAME_ENVELOPE, seq: 11, tenant: "t1", room: "healing:t1",
+        payload: "app-api|json|{\"step\":\"breathe\"}", findings: StrVec.new(),
+    }
+    let action = ws_frame_rpc.dispatch_frame(f)
+    assert str.len(action.kind) > 0 && action.broadcast
+    assert str.eq(action.tenant, "t1") && str.eq(action.room, "healing:t1")
+    assert action.findings.len() == 0
+
+    let ack_action = ws_frame_rpc.dispatch_frame(ping_frame())
+    assert !ack_action.broadcast
+    let wire = ws_frame_rpc.encode_ack(ping_frame(), "pong")
+    let back = ws_binary.decode_frame(wire)
+    assert back.kind == ws_binary.FRAME_ACK && back.seq == 12 && back.findings.len() == 0
+
+    let wild = ws_binary.BinaryFrame {
+        kind: ws_binary.FRAME_ENVELOPE, seq: 13, tenant: "t1", room: "*",
+        payload: "app-api|json|{}", findings: StrVec.new(),
+    }
+    let rejected = ws_frame_rpc.dispatch_frame(wild)
+    assert str.eq(rejected.kind, "") && !rejected.broadcast && rejected.findings.len() > 0
+    let rep = ws_frame_rpc.report_json(action)
+    assert json_valid(rep) && !str.contains(rep, "breathe")
+    0
+}
+
+/// P2.6-3: six-primitive tenant SQL plan whitelist and placeholder balance.
+fn p26_pg_life_plan_check() -> i64 {
+    assert pg_life_store.valid_life_table(pg_life_store.TABLE_CONTRACT)
+    assert !pg_life_store.valid_life_table("life_contract;DROP TABLE users")
+    let ok = pg_life_store.plan_for("life_contract", "tenant_id", "1001", "status")
+    assert ok.ok && str.eq(ok.code, "")
+    assert str.contains(ok.select_sql, "tenant_id = $$1")
+    assert str.contains(ok.count_sql, "tenant_id = $$1")
+    assert str.contains(ok.update_sql, "tenant_id = $$1")
+
+    let bad_tenant = pg_life_store.plan_for("life_contract", "tenant_id", "", "status")
+    assert !bad_tenant.ok && str.len(bad_tenant.select_sql) == 0
+    let bad_col = pg_life_store.plan_for("life_contract", "tenant_id;DROP", "1001", "status")
+    assert !bad_col.ok && str.len(bad_col.update_sql) == 0
+    let rep = pg_life_store.report_json(ok)
+    assert json_valid(rep) && !str.contains(rep, "1001") && !str.contains(rep, "SELECT")
+    0
+}
+
+/// P2.6-4: latest Grace race-freedom governance over sample sources.
+fn p26_race_governance_check() -> i64 {
+    let unsafe_src = "use std.thread\nstatic mut g_x: i64 = 0\nfn child() -> i64 { g_x = 1; 0 }\nfn main() -> i64 { var t = thread.spawn(child); let _ = t.join(); 0 }\n"
+    let bad = race_governance.audit_source("unsafe.grace", unsafe_src)
+    assert bad.findings.len() > 0
+    assert str.eq(bad.findings[0].code, race_governance.ERR_THREAD_STATIC)
+
+    let safe_src = "use std.thread\nuse std.sync.{Shared, Channel}\nvar ch = Shared.new(Channel[i64].new(1))\nvar out = ch.clone()\nvar worker = thread.spawn(move || { let _ = out.get().send(1); 0 })\n"
+    let good = race_governance.audit_source("safe.grace", safe_src)
+    assert good.findings.len() == 0 && good.safe_wrappers > 0
+    let rep = race_governance.report_json(good)
+    assert json_valid(rep) && !str.contains(rep, "out.get")
+    0
+}
+
 fn build_routes(t: ScopeTable) -> Vec[RouteSpec] {
     var routes = Vec[RouteSpec].new()
     var i: i64 = 0
@@ -807,6 +927,12 @@ fn main() -> i64 with fs.Read + net.Tcp {
     let _ = p25_executor_check()
     let _ = p25_fanout_check()
     println("gmodu healing-mvp P2.5 gates passed: life-primitives/ws-binary/executor/fanout")
+
+    let _ = p26_life_service_check()
+    let _ = p26_ws_frame_rpc_check()
+    let _ = p26_pg_life_plan_check()
+    let _ = p26_race_governance_check()
+    println("gmodu healing-mvp P2.6 gates passed: life-service/ws-frame-rpc/pg-life-plan/race-governance")
 
     let dsn = sys.env("GMODU_PG_DSN") ?? ""
     if cmd.has("pg") && str.len(dsn) > 0 {

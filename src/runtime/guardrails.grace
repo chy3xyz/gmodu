@@ -1,8 +1,9 @@
 //! Startup guardrails for gmodu's process-local `static mut` state.
 //!
-//! Grace v0.5.3 does not statically prove race freedom for `static mut`
-//! containers (route tables, RBAC catalogs, rate limiters, SQLite handles,
-//! event buses, etc.). Running `HttpServer.workers() > 1` therefore exposes
+//! Latest Grace (`upstream/master`) diagnoses `static_mut_data_race` /
+//! `captured_mut_data_race` prototypes but does not yet statically prove full
+//! race freedom for `static mut` containers (route tables, RBAC catalogs, rate
+//! limiters, SQLite handles, event buses, etc.). `HttpServer.workers() > 1` exposes
 //! unsynchronized shared mutations. `WorkerPolicy` turns the "single worker +
 //! explicit allowlist of controlled static slots" rule into a checkable,
 //! printable, testable startup policy with `severity|kind|subject|detail`
@@ -115,7 +116,7 @@ impl StartupReport {
 /// Fast fail-closed check for `HttpServer.workers(configured)` before server creation.
 pub fn enforce_single_worker(configured: i64) -> bool {
     if configured != MAX_SAFE_WORKERS {
-        eprintln("gmodu startup guard: fatal|worker_count|" + str.from_i64(configured) + "|max_safe_workers=" + str.from_i64(MAX_SAFE_WORKERS) + " (Grace v0.5.3 has no race-freedom proof for static mut under multiple workers)")
+        eprintln("gmodu startup guard: fatal|worker_count|" + str.from_i64(configured) + "|max_safe_workers=" + str.from_i64(MAX_SAFE_WORKERS) + " (latest Grace has race-freedom diagnostics but no full multi-worker proof for static mut)")
         return false
     }
     true

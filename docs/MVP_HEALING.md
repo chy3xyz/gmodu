@@ -450,5 +450,121 @@ pub fn report_json(st: FanoutState) -> str
 - **接线完成**：`examples/healing_mvp.grace --self-test` 新增 `P2.5 gates passed: life-primitives/ws-binary/executor/fanout`；执行器以本地环回 TCP 验证真实 HTTP/1.1 请求与脱敏报告，不访问外网。
 - **PG 联调扩展**：`pg_check` 增加 `gmodu_healing_life_test` 表，验证六原语状态字符串在 `tenant_id=1/2` 下的事务原子回滚与提交后租户精确读取。
 - **全量验收**：`./tools/ci_check.sh` EXIT=0（46 测试文件 / 0 failed；doctor 74 文件 / harden 125 文件 / check-sql 79 文件 / audit-rules 77 文件均 0 findings）；本地 PostgreSQL 18.7 `--self-test --pg` 通过。
-- **上游编译器适配**：同期 Grace `2be0a9e` 引入 `static_mut_data_race` / `captured_mut_data_race` 与 `H2ServerReq` 新字段；`examples/pg_ws_matrix.grace` 改用 `move ||` + `Shared[Channel[WsServeStats]]` 消除 5 个跨线程 `static mut`，`tests/api_grpc_server_tests.grace` 补齐 `reject_status`/`end_stream`。
+- **上游编译器适配**：Grace `upstream/master`（`2be0a9e`，v0.5.7+ 含加固 #70）引入 `static_mut_data_race` / `captured_mut_data_race` 与 `H2ServerReq` 新字段；gmodu CI 默认工具链已切至 `egoist/grace` `master`，并在 `tools/ci_check.sh` 中以 fail-closed 探针强制 `--checked-arith` / `--strict-ffi` / `static_mut_data_race`。`examples/pg_ws_matrix.grace` 改用 `move ||` + `Shared[Channel[WsServeStats]]` 消除 5 个跨线程 `static mut`，`tests/api_grpc_server_tests.grace` 补齐 `reject_status`/`end_stream`。
 - **边界**：`api.ws_binary` 是显式标注的 protobuf-like varint + GOB-lite 类型标签子集，非完整 protobuf/GOB；`ai.adapter_executor` 无 TLS 客户端，明文 HTTP 仅限 `127.0.0.1` 可信代理/自测；跨副本 fanout 仍由调用方把 `fanout_driver` 接到 `pg_events` 与 `ws_hub`。
+
+## 10. P2.6 业务服务编排与最新 Grace 竞态治理共享契约
+
+目标：基于最新 `Grace upstream/master`（`2be0a9e`，含 `static_mut_data_race` / `captured_mut_data_race`），把 P2.5 的四个独立模块串成可验收的业务服务、帧分发、PG 查询计划与源码级竞态治理。四片遵守 `core <- {api,data,runtime} <- ai <- cli`，**禁止新增 `static mut`**，**禁止修改 `src/cli/*`、`src/runtime/guardrails.grace`、`tools/ci_check.sh`、`README.md`、`docs/*`、`examples/*`**（由集成方统一接线）。
+
+| 级别 | 模块 | 文件所有权 | 估算规模 |
+|---|---|---|---|
+| P2.6-1 | 六原语业务服务编排 | `src/core/life_service.grace`、`tests/core_life_service_tests.grace` | 2 文件 / 400–600 行 / 8–11 用例 |
+| P2.6-2 | WS 二进制帧业务分发 | `src/api/ws_frame_rpc.grace`、`tests/api_ws_frame_rpc_tests.grace` | 2 文件 / 240–380 行 / 7–9 用例 |
+| P2.6-3 | 六原语租户 SQL 计划 | `src/data/pg_life_store.grace`、`tests/data_pg_life_store_tests.grace` | 2 文件 / 280–420 行 / 7–10 用例 |
+| P2.6-4 | 最新 Grace 竞态治理审计 | `src/runtime/race_governance.grace`、`tests/runtime_race_governance_tests.grace` | 2 文件 / 260–400 行 / 7–10 用例 |
+
+### 10.1 `src/core/life_service.grace`（P2.6-1）
+
+```grace
+pub const ERR_TENANT_MISMATCH: str = "tenant_mismatch"
+pub const ERR_CRISIS_BLOCK: str = "crisis_block"
+pub const ERR_DUPLICATE_EVENT: str = "duplicate_event"
+
+pub struct ServiceInput {
+    pub tenant: str, pub event_key: str, pub actor_id: str, pub payload_json: str,
+}
+pub struct ServiceState {
+    pub tenant: str, pub contract: ContractState, pub entitlement: EntitlementState,
+    pub billing: BillingState, pub journey: JourneyState, pub fulfillment: FulfillmentState,
+    pub attribution: AttributionState, pub seen_keys: StrVec,
+    pub findings: StrVec, pub processed: i64,
+}
+
+pub fn new_state(tenant: str) -> ServiceState
+pub fn apply_lead(take st: ServiceState, take in: ServiceInput) -> ServiceState
+pub fn apply_assessment(take st: ServiceState, take in: ServiceInput,
+    risk_score: i64, crisis: bool) -> ServiceState
+pub fn activate_contract(take st: ServiceState, take in: ServiceInput) -> ServiceState
+pub fn consume_session(take st: ServiceState, take in: ServiceInput, units: i64) -> ServiceState
+pub fn settle_billing(take st: ServiceState, take in: ServiceInput, now_sec: i64) -> ServiceState
+pub fn report_json(take st: ServiceState) -> str
+```
+- `core` 层只 import `core`/`core.life_primitives`/`std.*`；纯值，无 `static mut`，无 SQL、无网络。
+- 每条操作先校验 `in.tenant == st.tenant` 与 `event_key` 非空且未重复（幂等），否则记 `fatal|life_service_*` finding 并保持状态不变。
+- `apply_assessment` 的 `risk_score` 限 `0..100`；`crisis=true` 或 `risk_score >= 80` 时触发 `ERR_CRISIS_BLOCK` 记录危机履约事件并阻断 `activate_contract`（后续激活必须 fail-closed）。
+- `activate_contract` 走 `transition_contract(draft→pending_sign→active)` 与 `consume_session` 走 `consume_entitlement`；`settle_billing` 走 `mark_billing(due→paid)`。
+- `report_json` 输出合法 JSON 摘要（tenant/processed/status/entitlement/billing/findings 数），**绝不输出** `payload_json` 与 `evidence_json`。
+
+### 10.2 `src/api/ws_frame_rpc.grace`（P2.6-2）
+
+```grace
+pub const OP_ACK: i64 = 1
+pub const OP_FANOUT: i64 = 1001
+pub const OP_STATUS: i64 = 1002
+pub const MAX_REPLY_LEN: i64 = 4000
+
+pub struct FrameAction {
+    pub kind: str, pub tenant: str, pub room: str,
+    pub reply: str, pub broadcast: bool, pub findings: StrVec,
+}
+
+pub fn dispatch_frame(take frame: ws_binary.BinaryFrame) -> FrameAction
+pub fn encode_ack(take frame: ws_binary.BinaryFrame, take text: str) -> Vec[u8]
+pub fn report_json(take action: FrameAction) -> str
+```
+- `api` 层只 import `core`/`api.*`/`std.*`；纯值，无 `static mut`，无 `net.Tcp`。
+- `dispatch_frame` 先按 `frame.findings` 与 `api.ws_binary` 字段规则 fail-closed；`OP_ACK` 只回单播 ack（`broadcast=false`），`OP_FANOUT` 允许在合法 tenant/room 内广播（`broadcast=true`），`OP_STATUS` 返回状态摘要；未知 kind 一律 `kind=""` + finding。
+- 单播/广播都必须精确 tenant+room，禁止通配符或跨租户；`reply` 超 `MAX_REPLY_LEN` 即拒绝。
+- `encode_ack` 用 `ws_binary.encode_frame` 产出 `FRAME_ACK`；`report_json` 不输出 `reply` 正文。
+
+### 10.3 `src/data/pg_life_store.grace`（P2.6-3）
+
+```grace
+pub const TABLE_CONTRACT: str = "life_contract"
+pub const TABLE_ENTITLEMENT: str = "life_entitlement"
+pub const TABLE_BILLING: str = "life_billing_schedule"
+pub const TABLE_JOURNEY: str = "life_journey_instance"
+pub const TABLE_FULFILLMENT: str = "life_fulfillment_event"
+pub const TABLE_SPLIT: str = "life_attribution_split"
+
+pub struct LifeQueryPlan {
+    pub ok: bool, pub table: str, pub tenant_col: str,
+    pub select_sql: str, pub count_sql: str, pub update_sql: str, pub code: str,
+}
+
+pub fn valid_life_table(table: str) -> bool
+pub fn plan_for(table: str, tenant_col: str, tenant: str, update_col: str) -> LifeQueryPlan
+pub fn report_json(take plan: LifeQueryPlan) -> str
+```
+- `data` 层只 import `core`/`data.*`/`std.*`；纯值，无 `static mut`，无 `with net.Tcp`。
+- 表名严格限于 6 个常量，列标识符走 `data.repository.valid_ident` 白名单，`tenant` 非空且长度有界；缺租户、非法表名/列名直接 `ok=false`，绝不回退默认租户。
+- 生成的 `select_sql` / `count_sql` / `update_sql` 必须使用运行时 `$1..$N`（源码写 `$$1..$$N`）且 WHERE 含 `tenant_col = $$1`，通过 `data.check_sql.check_placeholder_balance`；`update_sql` 允许更新 `status` / `updated_at` 等白名单列。
+- `report_json` 输出合法 JSON 摘要（ok/table/tenant_col/code），不含 tenant 值或 SQL 全文。
+
+### 10.4 `src/runtime/race_governance.grace`（P2.6-4）
+
+```grace
+pub const ERR_THREAD_STATIC: str = "race_thread_static_mut"
+pub const ERR_THREAD_CAPTURE: str = "race_thread_captured_mut"
+pub const ERR_UNSAFE_SHARED: str = "race_unsafe_shared"
+
+pub struct RaceFinding { pub file: str, pub line: i64, pub code: str, pub detail: str }
+pub struct RaceReport { pub files: i64, pub statics: i64,
+    pub findings: Vec[RaceFinding], pub safe_wrappers: i64 }
+
+pub fn audit_source(path: str, source: str) -> RaceReport
+pub fn report_json(take rep: RaceReport) -> str
+```
+- `runtime` 层只 import `core` 与 `std.*`；纯值，无 `static mut`。
+- 按最新 Grace `2be0a9e` 的两个诊断建模：扫描 `static mut <name>` 与 `thread.spawn` / `TaskScope.spawn` 组合报 `ERR_THREAD_STATIC`；扫描多线程 spawn 闭包中未同步的可变外层捕获报 `ERR_THREAD_CAPTURE`。
+- 识别安全同步模式：`std.sync` 的 `Shared` / `Mutex` / `RwLock` / `Atomic` / `Channel` 与 `with_lock` / `read` / `write` 包裹，计入 `safe_wrappers`，不误报；`move ||` 转移所有权视为安全。
+- `report_json` 输出合法 JSON 摘要（files/statics/safe_wrappers/findings 数与 code 列表），不含源码行正文。
+
+### 10.5 P2.6 落地状态与验收结果
+
+- **四个分片全部交付**：`core.life_service`（414 行 / 10 用例）、`api.ws_frame_rpc`（230 行 / 9 用例）、`data.pg_life_store`（157 行 / 9 用例）、`runtime.race_governance`（250 行 / 10 用例），合计 38 个新增离线用例；0 新增 `static mut`（静态槽位保持 26）。
+- **集成完成**：`examples/healing_mvp.grace --self-test` 新增 `P2.6 gates passed: life-service/ws-frame-rpc/pg-life-plan/race-governance`；`src/cli/gmodu.grace` 的 `ci` 报告新增第 7 道 `race` 门禁（全仓源码级竞态治理，0 findings）。
+- **最新 Grace 工具链**：`.github/workflows/ci.yml` 默认切换 `egoist/grace` `master`（`2be0a9e`），`tools/ci_check.sh` 增加 `--strict-ffi` 与 `static_mut_data_race` fail-closed 探针；README / ARCHITECTURE / ROUTE_TABLE 同步版本边界。
+- **全量验收**：在最新 Grace 下 `./tools/ci_check.sh` EXIT=0（50 测试文件 / 343 用例；doctor 78 文件、harden 133 文件、check-sql 83 文件、audit-rules 81 文件、race-governance 133 文件均 0 findings）；本地 PostgreSQL 18.7 `--self-test --pg` 通过。
+- **边界**：`race_governance` 是源码级治理模型，不能替代编译器的 `static_mut_data_race` / `captured_mut_data_race` 证明；`pg_life_store` 仅生成参数化 SQL 计划，真实表连接与业务 CRUD 路由仍待后续。

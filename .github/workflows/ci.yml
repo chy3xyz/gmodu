@@ -13,14 +13,13 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - name: Build hardened Grace compiler
-        # Hardened gates (--checked-arith, ffi: .Deny, audit --strict-ffi, NO_COLOR)
-        # require the production-hardening patch set; upstream v0.5.3 tag does not
-        # carry those gates. Pin the verified fork branch by default and fail
-        # closed if the built compiler lacks the required flags.
+      - name: Build latest Grace compiler
+        # Track upstream/master (latest release + hardening + race-freedom gates).
+        # Older v0.5.3 tags lack --checked-arith / --strict-ffi / static_mut_data_race;
+        # tools/ci_check.sh fails closed if any required capability is missing.
         env:
-          GRACE_REPO: ${{ vars.GRACE_REPO || 'https://github.com/chy3xyz/grace.git' }}
-          GRACE_REF: ${{ vars.GRACE_REF || 'harden/swarm-prod' }}
+          GRACE_REPO: ${{ vars.GRACE_REPO || 'https://github.com/egoist/grace.git' }}
+          GRACE_REF: ${{ vars.GRACE_REF || 'master' }}
         run: |
           git clone --depth 1 --branch "$GRACE_REF" "$GRACE_REPO" ../grace
           sh ../grace/bootstrap/build.sh

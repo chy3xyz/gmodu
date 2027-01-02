@@ -11,9 +11,31 @@ if [ ! -x "$GRACE_BIN" ]; then
 fi
 cd "$ROOT"
 
-echo "== compiler hardening gate =="
+echo "== compiler hardening gate (latest upstream Grace master) =="
 if ! "$GRACE_BIN" --help | grep -q -- '--checked-arith'; then
-    echo "error: $GRACE_BIN lacks --checked-arith (use hardened Grace, e.g. harden/swarm-prod)" >&2
+    echo "error: $GRACE_BIN lacks --checked-arith (use latest upstream Grace master)" >&2
+    exit 1
+fi
+if ! "$GRACE_BIN" --help | grep -q -- '--strict-ffi'; then
+    echo "error: $GRACE_BIN lacks --strict-ffi (use latest upstream Grace master)" >&2
+    exit 1
+fi
+
+echo "== compiler race-freedom gate =="
+probe=$(mktemp /tmp/gmodu_race_probe_XXXXXX.grace)
+trap 'rm -f "$probe"' EXIT
+cat > "$probe" <<'EOF'
+use std.thread
+static mut g_x: i64 = 0
+fn child() -> i64 { g_x = 1; 0 }
+fn main() -> i64 {
+    var t = thread.spawn(child)
+    let _ = t.join()
+    0
+}
+EOF
+if ! "$GRACE_BIN" check "$probe" 2>&1 | grep -q 'static_mut_data_race'; then
+    echo "error: $GRACE_BIN lacks static_mut_data_race (use latest upstream Grace master)" >&2
     exit 1
 fi
 

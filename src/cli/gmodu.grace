@@ -37,6 +37,7 @@ use data.migrate
 use data.outbox
 use data.cache.{ShardedCache}
 use runtime.worker.{WorkerMailbox}
+use runtime.race_governance
 use cli.scaffold.{ScaffoldPlan, parse_tables, render_module, render_agents_md}
 use cli.scaffold_full.{FullPlan, parse_schema, render_model, render_repository, render_api, render_package}
 use cli.entity_spec
@@ -124,6 +125,34 @@ fn doctor(root: str) -> i64 with fs.Read {
         i += 1
     }
     if findings.len() > 0 { return 1 }
+    0
+}
+
+/// Source-level race governance aligned with latest Grace
+/// (`static_mut_data_race` / `captured_mut_data_race`).
+fn race_governance_dir(root: str) -> i64 with fs.Read {
+    let files = fs.walk_dir(root)
+    var scanned: i64 = 0
+    var total: i64 = 0
+    var fi: i64 = 0
+    while fi < files.len() {
+        let path = files.get(fi)
+        if str.ends_with(path, ".grace") {
+            let src = fs.read_text(path)
+            let rep = race_governance.audit_source(path, src)
+            scanned += 1
+            total += rep.findings.len()
+            var j: i64 = 0
+            while j < rep.findings.len() {
+                let f = rep.findings[j]
+                println("fatal|race_governance|" + f.file + "|" + str.from_i64(f.line) + "|" + f.code)
+                j += 1
+            }
+        }
+        fi += 1
+    }
+    println("gmodu race-governance: scanned " + str.from_i64(scanned) + " files, " + str.from_i64(total) + " findings")
+    if total > 0 { return 1 }
     0
 }
 
@@ -596,6 +625,7 @@ fn main() -> i64 with fs.Read + fs.Write {
         let t = run_grace_tests()
         let q = check_sql_dir(target)
         let a = audit_rules_dir(target)
+        let r = race_governance_dir(target)
         var rep = ci_report.new()
         rep.add("doctor", d == 0, "layer import boundary")
         rep.add("harden", h == 0, "dynamic SQL / secrets / FFI")
@@ -603,6 +633,7 @@ fn main() -> i64 with fs.Read + fs.Write {
         rep.add("tests", t == 0, "grace test --checked-arith")
         rep.add("check-sql", q == 0, "SQL placeholder and injection check")
         rep.add("audit-rules", a == 0, "b32/b33/b34/b35 audit rules")
+        rep.add("race", r == 0, "latest Grace race-freedom governance")
         let final_rep = rep.finalize()
         if cmd.has("json") {
             println(ci_report.to_json(final_rep))

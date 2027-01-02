@@ -2,11 +2,11 @@
 
 **A modular monolith & fail-closed AI backend framework built in Grace** — single native binary, zero GC, zero external linker, capability attenuation and static verification.
 
-gmodu reimplements the core architectural contract of [zmodu](https://github.com/chy3xyz/zmodu) on [Grace v0.5.3](https://github.com/egoist/grace): module dependency graph preflight, declarative routing and auth catalog, transactional Outbox, bounded mailbox workers, deny-by-default AI Guard, and deterministic offline EvalSuite / TraceLog replay.
+gmodu reimplements the core architectural contract of [zmodu](https://github.com/chy3xyz/zmodu) on [latest Grace upstream/master](https://github.com/egoist/grace) (v0.5.7+, hardened): module dependency graph preflight, declarative routing and auth catalog, transactional Outbox, bounded mailbox workers, deny-by-default AI Guard, and deterministic offline EvalSuite / TraceLog replay.
 
 ## Quick Start
 
-Requires a Grace compiler with the production hardening patch (`--checked-arith` / `ffi: .Deny` / `audit --strict-ffi`, default branch `harden/swarm-prod`; `$GRACE_BIN` defaults to `../grace/build/grace`):
+Requires the latest Grace compiler from `upstream/master` (`--checked-arith` / `ffi: .Deny` / `audit --strict-ffi` / `static_mut_data_race` / `captured_mut_data_race`; `$GRACE_BIN` defaults to `../grace/build/grace`):
 
 ```sh
 # Built-in gates and self-test
@@ -118,6 +118,10 @@ core  <-  { api, data, runtime }  <-  ai  <-  cli / examples
 | WS binary frame codec (protobuf-like / GOB-lite subset) | `api.ws_binary` | Implemented (varint + type-tag subset, IEEE CRC32, `ws_protocol` envelope interop, 8000-byte bound; not full protobuf/GOB) |
 | External adapter HTTP/1.1 executor | `ai.adapter_executor` | Implemented (allowlisted hosts, bounded timeout/response, 3xx rejection, redacted report; loopback/trusted-proxy only, no TLS client) |
 | Cross-replica fanout delivery state machine | `runtime.fanout_driver` | Implemented (exact tenant+room match, bounded FIFO idempotency, 8000-byte payload gate, redacted report) |
+| Six-primitive business service orchestration | `core.life_service` | Implemented (lead/assessment/contract/entitlement/billing flow, event idempotency, crisis blocking, redacted report) |
+| WS binary frame operation dispatch | `api.ws_frame_rpc` | Implemented (ACK/FANOUT/STATUS mapping, tenant+room exactness, wildcard rejection, ACK frame encoding) |
+| Six-table tenant SQL plan builder | `data.pg_life_store` | Implemented (allowlisted `life_*` tables, bound `$1..$N` SELECT/COUNT/UPDATE plans, fail-closed tenant gate) |
+| Latest Grace race-freedom governance | `runtime.race_governance` + `gmodu ci` | Implemented (source-level audit modelling `static_mut_data_race` / `captured_mut_data_race`; 7th CI gate) |
 
 ## New in 0.8.0
 
@@ -149,13 +153,13 @@ core  <-  { api, data, runtime }  <-  ai  <-  cli / examples
 
 ## P0 Production Gates (0.4.0)
 
-- **Single-worker enforcement**: `runtime.guardrails.enforce_single_worker(1)` rejects `workers != 1` before startup (Grace v0.5.3 has no race-freedom proof; `static mut` is allowed only under a controlled single worker); `WorkerPolicy.gate` validates the list of permitted static slots.
+- **Single-worker enforcement**: `runtime.guardrails.enforce_single_worker(1)` rejects `workers != 1` before startup (latest Grace diagnoses `static_mut_data_race` / `captured_mut_data_race` but full lock-free multi-worker proof is still absent; `static mut` remains restricted to a controlled single worker); `WorkerPolicy.gate` validates the list of permitted static slots.
 - **Durable leases and approvals**: `data.durable_state` persists fencing-token leases and AI approvals to SQLite (`gmodu_leases` / `gmodu_approvals`), valid across processes and restarts; `POST /ai/approve` writes an approval and `POST /outbox/drain` verifies the leader lease before executing retries.
 - **Secret admission**: `core.secret.validate_secret` rejects empty, default development, short, and low-entropy strings; production startup requires a high-entropy `GMODU_SECRET` of at least 32 characters or exits fail-closed.
 - **HTTP timeout budget**: `api.timeout.TimeoutBudget` provides header/read/idle stage budgets and body limits; response header `X-Gmodu-Timeout-Budget` exposes the budget contract.
 - **CI test gate**: `gmodu ci` now invokes `$GRACE_BIN test --checked-arith` directly to scan `tests/*.grace` and aggregate failures.
 
-## Production Hardening (based on the Grace v0.5.3 hardening patch)
+## Production Hardening (latest Grace `upstream/master`)
 
 `package.grace` and `tools/ci_check.sh` enable Grace production hardening by default:
 
@@ -167,7 +171,7 @@ core  <-  { api, data, runtime }  <-  ai  <-  cli / examples
 
 ## Design Boundaries (Honest Notes)
 
-- **Preflight rather than Zig comptime `inline for`**: Grace v0.5.3 has no `@ast_macro` or comptime tuple expansion; the `RouteSpec` table is strictly validated and blocked by `Router.validate()` and `gmodu check/doctor` before serving traffic, equivalent to zmodu's `doctor` gate rather than a `comptime` error.
+- **Preflight rather than Zig comptime `inline for`**: latest Grace has no `@ast_macro` or comptime tuple expansion; the `RouteSpec` table is strictly validated and blocked by `Router.validate()` and `gmodu check/doctor` before serving traffic, equivalent to zmodu's `doctor` gate rather than a `comptime` error.
 - **Zero runtime reflection**: dependency injection and routing must be declared explicitly; no global-state injection magic.
 - **Explicit ownership**: graph objects containing RAII handles transfer ownership via `take` (`Application.from_graph`), avoiding shallow copies and double frees.
 - **Single-process identity verification**: authentication is performed in the router layer; client-tamperable identity headers are never forwarded to handlers; auth results remain consistent even with multiple workers.
