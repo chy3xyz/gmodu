@@ -77,7 +77,7 @@ $GRACE_BIN run src/cli/gmodu.grace -- patterns --catalog --format json
 $GRACE_BIN run src/cli/gmodu.grace -- patterns .
 
 # Contract version digest lock (prevents AI from using outdated APIs)
-$GRACE_BIN run src/cli/gmodu.grace -- contract-hash . --expect 'v1:6:596:161:46:106:0.8.0:0.5.7'
+$GRACE_BIN run src/cli/gmodu.grace -- contract-hash . --expect 'v1:6:623:171:46:118:0.8.0:0.5.7'
 
 # DDL + Industry Pack Manifest -> compilable scope routes, module skeleton and test stub
 $GRACE_BIN run src/cli/gmodu.grace -- scaffold-spec examples/healing_mvp/schema.sql \
@@ -161,7 +161,7 @@ core  <-  { api, data, runtime }  <-  ai  <-  cli / examples
 | Fail-closed HTTP request bridge | `cli.healing_http` | Implemented (JWT verify, tenant & permission gates, `X-Gmodu-Code` header; no `h_ok` stubs remain) |
 | Parameterized PG life SQL executor | `data.pg_life_executor` | Implemented (1-based binding for `pg_life_store` SELECT/COUNT/UPDATE plans, tenant-exact, fail-closed) |
 | Complete AI context bundle | `cli.ai_bundle` + `cli.context` | Implemented (multi-line signature joining, dedup, struct fields, `RouteSpec`+`ScopeRoute` catalog, layer matrix, forbidden list, deterministic digest) |
-| Unified error-code catalog | `core.error_codes` | Implemented (106 unique codes, HTTP status / redaction / AI fix hint, fail-closed lookup) |
+| Unified error-code catalog | `core.error_codes` | Implemented (118 unique codes, HTTP status / redaction / AI fix hint, fail-closed lookup) |
 | Machine-readable diagnostics & targeted verify | `cli.diagnostics` + `cli.verify_cmd` | Implemented (`file:line:rule:fix_hint:good_example`, redacted compiler stderr parse, targeted check/test by changed files) |
 | Declarative invariant annotations | `core.contract_annotations` + `cli.contract_check` | Implemented (`@tenant_required`, `@allowlist_ident`, `@bounded`, `@redact`, `@idempotent`, `@fail_closed`; 8th CI gate) |
 | Unified resource budget gate | `core.budget` + `cli.budget_check` | Implemented (23 budget rules, unbounded loop/growth, missing TCP timeout, limit exceeded; 9th CI gate) |
@@ -173,6 +173,14 @@ core  <-  { api, data, runtime }  <-  ai  <-  cli / examples
 | Dialect-neutral SQL plan layer | `data.dialect` + `data.query_ir` | Implemented (`postgres`/`sqlite` placeholders & identifier whitelist, tenant always bind #1 and never interpolated, fail-closed `QueryPlan` for SELECT/COUNT/UPDATE) |
 | Compile-time model metadata & tenant guard | `data.model` + `data.model_types` | Implemented (`comptime for Type.fields(T)` column unrolling, tenant-column validation, tenant-bound CRUD SQL, no tenant-free query API) |
 | Dual-stack thin executor convergence | `data.exec_result` + `data.sqlite_executor` + `data.pg_executor` | Implemented (one `QueryPlan` + `#1 tenant` bind order + redacted `ExecResult` across in-memory SQLite and live PostgreSQL; no unified connection trait) |
+| Outbound HTTPS/TLS 1.3 client | `ai.tls_client` | Implemented (`std.http.HttpClient` + TLS 1.3, HTTPS-only allowlist, no downgrade/redirect, pinned CA, bounded response, redacted report) |
+| Deterministic worker sharding & readiness | `runtime.worker_sharding` | Implemented (bounded rolling hash, ownership check, honest multi-worker readiness gate; `enforce_single_worker(1)` unchanged) |
+| Multi-frontend runtime vocab overlays | `core.runtime_vocab` | Implemented (3 scopes, locked crisis/privacy/deny-topic terms immutable, deterministic unlocked overrides, redacted report) |
+| MySQL third-dialect plan gate | `data.mysql_plan` | Implemented (backtick identifiers, `?` lowering, tenant-bound SELECT/COUNT/UPDATE, `driver_status()` fails closed with `mysql_driver_unavailable`) |
+
+## P3.1 — 出站 TLS、分片就绪、多前端词汇与 MySQL 计划层
+
+`docs/P3_1.md` 落地 P3 中在最新 Grace 上真实可交付的四项：基于 `std.tls`/`std.http.HttpClient` 的真出站 HTTPS/TLS 1.3 fail-closed 客户端、确定性与「诚实拒绝」的多 worker 分片就绪门禁、三作用域运行时词汇覆盖（锁定危机/隐私/禁题不可覆盖）、MySQL 第三方言计划层与显式驱动不可用门禁。仍保留 P3 边界：`workers(1)`、无 MySQL 驱动（受 `--strict-ffi` 约束）、跨模块泛型 `Type.fields(T)` 与 `Vec[Struct].new()` 析构需 Grace 编译器修复、完整 protobuf/GOB 与真实跨副本 fanout 留待 P3.2/P3.3。契约哈希 `v1:6:623:171:46:118:0.8.0:0.5.7`。
 
 ## Unified Data P2 — 双栈薄 executor 归拢
 

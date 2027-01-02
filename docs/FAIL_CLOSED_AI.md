@@ -71,7 +71,7 @@ gmodu policy check bundle.json    # Exit code 1 on verification failure
 To let an AI produce safe, reliable, semantically exact Grace on the first or second pass, gmodu now exposes a machine-readable contract loop:
 
 - `gmodu ai-bundle <dir> [--format json|text] [--out AI_CONTEXT.md]` emits complete multi-line public signatures (deduped, with capabilities), `pub struct` fields, the full `RouteSpec` + `ScopeRoute` catalog, the layer matrix, a forbidden-pattern list and a deterministic digest. Implementation bodies and private symbols are never emitted.
-- `gmodu errors [--format json]` exposes the unified 106-code registry (`core.error_codes`): HTTP status, redaction flag, owning layer and an AI fix hint; unknown codes fail closed to `500` + `redact=true`.
+- `gmodu errors [--format json]` exposes the unified 118-code registry (`core.error_codes`): HTTP status, redaction flag, owning layer and an AI fix hint; unknown codes fail closed to `500` + `redact=true`.
 - `gmodu verify <dir> --changed <csv> [--format json]` performs targeted static gates plus `grace check` and related `grace test --checked-arith` (≤5s), returning `Diagnostic{file,line,rule,severity,message,fix_hint,good_example}` with redacted compiler stderr so the agent can self-repair on attempt 2.
 - Declarative annotations (`@tenant_required`, `@allowlist_ident`, `@bounded`, `@redact`, `@idempotent`, `@fail_closed`) make semantic invariants a single declared source checked by `cli.contract_check` as the 8th CI gate; unannotated functions produce zero blockers for incremental adoption.
 

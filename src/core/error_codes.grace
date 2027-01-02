@@ -147,6 +147,10 @@ pub fn all_errors() -> Vec[ErrorSpec] {
         "Respect the guardrail denial and remove the disallowed content before retrying."))
     out.push(spec("llm_http_error", 500, true, "ai",
         "Fail closed on upstream LLM errors and redact all response detail."))
+    out.push(spec("mysql_driver_unavailable", 503, true, "data",
+        "Generate dialect-neutral MySQL plans only; no std.mysql driver is available under --strict-ffi."))
+    out.push(spec("mysql_invalid_plan", 400, true, "data",
+        "Validate identifiers, tenant claim and LIMIT/OFFSET before building a MySQL plan."))
     out.push(spec("migration_failed", 500, true, "data",
         "Stop startup on migration failure and inspect redacted migration status."))
     out.push(spec("module_graph_invalid", 400, false, "core",
@@ -205,6 +209,12 @@ pub fn all_errors() -> Vec[ErrorSpec] {
         "Load the secret from secure configuration and pass it to the startup gate."))
     out.push(spec("secret_too_short", 400, true, "core",
         "Increase the secret length to at least the configured minimum."))
+    out.push(spec("shard_invalid_policy", 400, true, "runtime",
+        "Keep workers in 1..=16, shards_per_worker in 1..=64 and keys within bounds."))
+    out.push(spec("shard_owner_conflict", 409, true, "runtime",
+        "Route every key to its deterministic shard owner before mutating state."))
+    out.push(spec("shard_unsharded_global", 503, true, "runtime",
+        "Eliminate unsynchronized static mut slots before enabling multiple workers."))
     out.push(spec("sql_check_failed", 500, true, "data",
         "Fix the parameterized SQL check violation without logging SQL or bound values."))
     out.push(spec("sql_error", 500, true, "data",
@@ -219,6 +229,16 @@ pub fn all_errors() -> Vec[ErrorSpec] {
         "Reject cross-tenant access by comparing authenticated and resource tenants."))
     out.push(spec("tenant_missing", 400, false, "api",
         "Require a tenant identifier on the request before any tenant-scoped operation."))
+    out.push(spec("tls_host_not_allowed", 403, true, "ai",
+        "Add the exact HTTPS host to the TLS allowlist before sending the request."))
+    out.push(spec("tls_invalid_policy", 400, true, "ai",
+        "Configure a valid timeout, host allowlist and pinned CA PEM before connecting."))
+    out.push(spec("tls_invalid_url", 400, true, "ai",
+        "Use a well-formed https:// URL on port 443 with no userinfo or control bytes."))
+    out.push(spec("tls_io_error", 502, true, "ai",
+        "Fail closed on TLS handshake/transport failure and emit a redacted diagnostic."))
+    out.push(spec("tls_response_invalid", 502, true, "ai",
+        "Reject missing status or oversized HTTPS responses without logging body content."))
     out.push(spec("token_audience_mismatch", 401, true, "api",
         "Issue a token for the expected audience and reject mismatches fail-closed."))
     out.push(spec("token_expired", 401, true, "api",
@@ -227,6 +247,10 @@ pub fn all_errors() -> Vec[ErrorSpec] {
         "Reject the invalid credential with a redacted 401; never echo the token."))
     out.push(spec("unauthenticated", 401, false, "api",
         "Require a verified credential before accessing the protected endpoint."))
+    out.push(spec("vocab_invalid_key", 400, true, "core",
+        "Use a lowercase [a-z0-9_.] vocabulary key from the declared frontend catalog."))
+    out.push(spec("vocab_locked_override", 403, true, "core",
+        "Do not override locked crisis, privacy or deny-topic vocabulary entries."))
     out.push(spec("worker_mailbox_full", 503, false, "runtime",
         "Apply bounded backpressure to the worker mailbox and retry after draining."))
     out.push(spec("ws_bad_request", 400, false, "runtime",

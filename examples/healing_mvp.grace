@@ -59,6 +59,10 @@ use data.query_ir
 use data.exec_result
 use data.sqlite_executor
 use data.pg_executor
+use ai.tls_client
+use runtime.worker_sharding
+use core.runtime_vocab
+use data.mysql_plan
 
 const SELFTEST_SECRET: str = "gmodu-healing-mvp-selftest-secret"
 const MANIFEST_PATH: str = "examples/healing_mvp/pack_healing.json"
@@ -884,6 +888,74 @@ fn router_check(take table: ScopeTable) -> i64 with net.Tcp {
     0
 }
 
+/// P3.1: outbound TLS gate, shard readiness, frontend vocab overlays, MySQL plan gate.
+fn p3_unified_check() -> i64 {
+    let pol = tls_client.default_policy("api.example.com")
+    assert tls_client.valid_policy(pol)
+    assert str.eq(tls_client.parse_https_host("https://api.example.com/v1"), "api.example.com")
+    assert str.len(tls_client.parse_https_host("http://api.example.com/v1")) == 0
+    let cli = tls_client.client_for(pol)
+    assert cli.tls_cfg.verify_peer && cli.tls_cfg.verify_hostname
+    assert cli.max_redirects == 0 && !cli.use_http2
+    let bad_req = tls_client.TlsRequest {
+        url: "http://api.example.com/v1", method: "GET", headers: "", body: "",
+    }
+    assert str.eq(tls_client.validate_request(pol, bad_req), tls_client.ERR_TLS_URL)
+    let bad_req2 = tls_client.TlsRequest {
+        url: "http://api.example.com/v1", method: "GET", headers: "", body: "",
+    }
+    let tls_res = tls_client.send_https(tls_client.default_policy("api.example.com"), bad_req2)
+    assert !tls_res.ok && str.eq(tls_res.code, tls_client.ERR_TLS_URL)
+    let trpt = tls_client.report_json(tls_res)
+    assert json_valid(trpt) && !str.contains(trpt, "api.example.com")
+
+    let sp = worker_sharding.ShardPolicy {
+        workers: 2, shards_per_worker: 4, unsharded_slots: StrVec.new(),
+    }
+    assert worker_sharding.valid_policy(sp)
+    let a1 = worker_sharding.assign(sp, "tenant:t1:order:1")
+    let a2 = worker_sharding.assign(sp, "tenant:t1:order:1")
+    assert a1.ok && a1.worker == a2.worker && a1.shard == a2.shard
+    let conflict = worker_sharding.check_ownership(sp, "tenant:t1:order:1", 1 - a1.worker, a1.shard)
+    assert !conflict.ok && str.eq(conflict.code, worker_sharding.ERR_SHARD_OWNER)
+    let multi = worker_sharding.assess_readiness(sp, guardrails.default_gmodu_slots())
+    assert !multi.ready && str.eq(multi.code, worker_sharding.ERR_SHARD_GLOBAL)
+    let single = worker_sharding.assess_readiness(
+        worker_sharding.ShardPolicy {
+            workers: 1, shards_per_worker: 1, unsharded_slots: StrVec.new(),
+        },
+        guardrails.default_gmodu_slots())
+    assert single.ready
+
+    var overrides = runtime_vocab.base_entries()
+    overrides.clear()
+    overrides.push(runtime_vocab.VocabEntry {
+        scope: runtime_vocab.SCOPE_PUBLIC, key: "ui.welcome",
+        text: "Hello frontend", locked: false,
+    })
+    let ov = runtime_vocab.apply_overlay(runtime_vocab.base_entries(), overrides)
+    assert ov.ok && str.eq(runtime_vocab.lookup(ov, runtime_vocab.SCOPE_PUBLIC, "ui.welcome"),
+        "Hello frontend")
+    var locked_ov = runtime_vocab.base_entries()
+    locked_ov.clear()
+    locked_ov.push(runtime_vocab.VocabEntry {
+        scope: runtime_vocab.SCOPE_PUBLIC, key: "crisis.block_text",
+        text: "override", locked: false,
+    })
+    let blocked = runtime_vocab.apply_overlay(runtime_vocab.base_entries(), locked_ov)
+    assert !blocked.ok
+
+    assert str.eq(mysql_plan.render_ident("life_contract"), "`life_contract`")
+    assert str.len(mysql_plan.render_ident("DROP")) == 0
+    let mp = mysql_plan.build_select("life_contract", "tenant_id", StrVec.new(), "",
+        "id ASC", 50, 0, "t1")
+    assert mp.ok && mp.bind_count == 1 && str.contains(mp.sql, "`tenant_id` = ?")
+    let mst = mysql_plan.driver_status()
+    assert !mst.available && str.eq(mst.code, mysql_plan.ERR_MYSQL_DRIVER_UNAVAILABLE)
+    assert json_valid(mysql_plan.report_json(mp))
+    0
+}
+
 /// Unified Data P2: shared `QueryPlan` -> `ExecResult` contract on in-memory SQLite.
 fn p2_unified_exec_check() -> i64 {
     var db = sqlite.open_memory()
@@ -1082,6 +1154,9 @@ fn main() -> i64 with fs.Read + net.Tcp {
 
     let _ = p2_unified_exec_check()
     println("gmodu healing-mvp Unified Data P2 gates passed: exec-result/sqlite-executor")
+
+    let _ = p3_unified_check()
+    println("gmodu healing-mvp P3.1 gates passed: outbound-tls/worker-sharding/runtime-vocab/mysql-plan")
 
     // P2.7: initialize the controlled single-worker app state before serving.
 
