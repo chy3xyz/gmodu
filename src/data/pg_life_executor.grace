@@ -84,6 +84,9 @@ fn valid_tenant(tenant: str) -> bool {
 
 /// Executes the plan's SELECT with `1=tenant`, `2=limit`, collecting `id` rows.
 /// Missing `id` column yields empty `ids` without trapping.
+// @tenant_required
+// @bounded(limit=200)
+// @fail_closed
 pub fn exec_select(mut conn: postgres.PgConn, take plan: pg_life_store.LifeQueryPlan,
     tenant: str, limit: i64) -> PgLifeResult with net.Tcp {
     if !plan_valid(plan) { return fail(ERR_INVALID_PLAN, "plan_check", "") }

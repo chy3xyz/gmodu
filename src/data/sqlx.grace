@@ -336,6 +336,8 @@ pub fn build_select(take spec: QuerySpec, tenant_col: str) -> str {
 /// Builds a page query and its `COUNT(*)` companion. Tenant is required and is
 /// bound by the caller at `$1`; blank tenant, invalid `tenant_col` or invalid
 /// spec returns an empty `PgRows` with empty SQL strings (never a default tenant).
+// @tenant_required
+// @bounded(limit=200)
 pub fn build_page(take spec: QuerySpec, tenant_col: str, tenant: str) -> PageResult with net.Tcp {
     let tid = str.trim(tenant)
     if str.len(tid) == 0 || str.len(tenant) > MAX_TENANT_LEN { return fail_page() }

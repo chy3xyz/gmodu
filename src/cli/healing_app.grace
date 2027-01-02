@@ -692,6 +692,8 @@ fn guard_decision(
     }, take deny_topics.clone())
 }
 
+// @tenant_required
+// @fail_closed
 pub fn handle(take app: HealingApp, take req: AppRequest) -> AppStep {
     // Fail-closed pre-validation: the original `app` is returned untouched.
     if !req.route.ok {

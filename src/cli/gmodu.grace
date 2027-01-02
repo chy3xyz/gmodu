@@ -28,6 +28,7 @@ use std.str
 use std.sys
 use std.time
 use core.module.{ModuleGraph, ModuleSpec}
+use core.error_codes
 use core.eventbus.{EventBus, Event}
 use api.route
 use api.jwt
@@ -42,6 +43,10 @@ use cli.scaffold.{ScaffoldPlan, parse_tables, render_module, render_agents_md}
 use cli.scaffold_full.{FullPlan, parse_schema, render_model, render_repository, render_api, render_package}
 use cli.entity_spec
 use cli.context
+use cli.ai_bundle
+use cli.diagnostics
+use cli.verify_cmd
+use cli.contract_check
 use cli.rules
 use cli.audit_rules
 use cli.ci_report
@@ -598,12 +603,89 @@ fn explain_cmd(arg: str) -> i64 {
     0
 }
 
+fn grace_bin_path() -> str with fs.Read {
+    var raw = sys.env("GRACE_BIN") ?? sys.env("GRACE_TEST_BIN") ?? ""
+    if str.len(raw) == 0 {
+        raw = "../grace/build/grace"
+        if !fs.exists(raw) { raw = "./build/grace" }
+    }
+    fs.abs_path(raw)
+}
+
+fn contract_check_dir(root: str) -> i64 with fs.Read {
+    let rep = contract_check.check_all(root)
+    println("gmodu contract-check: " + str.from_i64(rep.files) + " files, " +
+        str.from_i64(rep.annotated) + " annotated, " + str.from_i64(rep.findings.len()) + " findings")
+    var blockers: i64 = 0
+    var i: i64 = 0
+    while i < rep.findings.len() {
+        if str.eq(rep.findings[i].severity, diagnostics.SEVERITY_BLOCKER) { blockers += 1 }
+        i += 1
+    }
+    if blockers > 0 {
+        println(diagnostics.report_text(rep.findings, 40))
+        return 1
+    }
+    0
+}
+
+fn ai_bundle_cmd(target: str, format: str, out_path: str) -> i64 with fs.Read + fs.Write {
+    let b = ai_bundle.scan_all(target)
+    let body = if str.eq(format, "json") { ai_bundle.contracts_json(b) } else { ai_bundle.context_md(b) }
+    if str.len(out_path) > 0 {
+        if !fs.write_text(out_path, body) {
+            eprintln("gmodu ai-bundle: write failed: " + out_path)
+            return 1
+        }
+        println("gmodu ai-bundle: wrote " + out_path + " digest=" + b.digest)
+        return 0
+    }
+    print(body)
+    0
+}
+
+fn errors_cmd(format: str) -> i64 {
+    let findings = error_codes.validate_catalog()
+    if str.eq(format, "json") {
+        println(error_codes.catalog_json())
+    } else {
+        println("gmodu errors: " + str.from_i64(error_codes.all_errors().len()) +
+            " registered codes, " + str.from_i64(findings.len()) + " findings")
+    }
+    if findings.len() > 0 { return 1 }
+    0
+}
+
+fn changed_vec(csv: str) -> StrVec {
+    var out = StrVec.new()
+    let parts = str.split(csv, ",")
+    var i = 0
+    while i < parts.len() {
+        let p = str.trim(parts.get(i))
+        if str.len(p) > 0 { out.push(p) }
+        i += 1
+    }
+    out
+}
+
+fn verify_entry(target: str, changed_csv: str, grace_bin: str, format: str) -> i64 with fs.Read {
+    let rep = verify_cmd.verify_changed(target, changed_vec(changed_csv), grace_bin)
+    if str.eq(format, "json") {
+        println(verify_cmd.report_json(rep))
+    } else {
+        println(verify_cmd.report_text(rep))
+    }
+    if rep.ok { return 0 }
+    1
+}
+
 fn main() -> i64 with fs.Read + fs.Write {
     var cmd = Cli.new("gmodu", GMODU_VERSION, "Grace modular monolith & fail-closed AI framework")
     cmd.opt("name", "n", "app", "Application name for scaffold")
     cmd.opt("out", "o", "", "Output directory (default: print to stdout)")
     cmd.opt("format", "f", "text", "Output format (json|compact|text)")
     cmd.opt("module", "m", "", "Module name for context command")
+    cmd.opt("changed", "c", "", "Comma-separated changed file paths for verify")
     cmd.flag("json", "j", "Emit JSON CI report")
     let _ = cmd.parse()
     if cmd.wants_help() {
@@ -626,6 +708,7 @@ fn main() -> i64 with fs.Read + fs.Write {
         let q = check_sql_dir(target)
         let a = audit_rules_dir(target)
         let r = race_governance_dir(target)
+        let c = contract_check_dir(target)
         var rep = ci_report.new()
         rep.add("doctor", d == 0, "layer import boundary")
         rep.add("harden", h == 0, "dynamic SQL / secrets / FFI")
@@ -634,6 +717,7 @@ fn main() -> i64 with fs.Read + fs.Write {
         rep.add("check-sql", q == 0, "SQL placeholder and injection check")
         rep.add("audit-rules", a == 0, "b32/b33/b34/b35 audit rules")
         rep.add("race", r == 0, "latest Grace race-freedom governance")
+        rep.add("contract-annotations", c == 0, "declarative invariant annotations")
         let final_rep = rep.finalize()
         if cmd.has("json") {
             println(ci_report.to_json(final_rep))
@@ -686,6 +770,13 @@ fn main() -> i64 with fs.Read + fs.Write {
         return entity_spec_cmd(sql_path)
     }
     if str.eq(sub, "context") { return context_cmd(target, cmd.get("module"), cmd.get("format")) }
+    if str.eq(sub, "ai-bundle") {
+        return ai_bundle_cmd(target, cmd.get("format"), cmd.get("out"))
+    }
+    if str.eq(sub, "errors") { return errors_cmd(cmd.get("format")) }
+    if str.eq(sub, "verify") {
+        return verify_entry(target, cmd.get("changed"), grace_bin_path(), cmd.get("format"))
+    }
     if str.eq(sub, "explain-rule") {
         let arg = if cmd.pos_count() > 1 { cmd.pos(1) } else { "" }
         return explain_cmd(arg)

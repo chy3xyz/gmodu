@@ -58,6 +58,16 @@ $GRACE_BIN run src/cli/gmodu.grace -- policy check bundle.json
 # Single-module public contract summary (for AI/Agent tool boundaries, no implementation bodies)
 $GRACE_BIN run src/cli/gmodu.grace -- context . --module api --format compact
 
+# Full AI context bundle (complete multi-line signatures, struct fields, all routes, forbidden list, digest)
+$GRACE_BIN run src/cli/gmodu.grace -- ai-bundle . --format json
+$GRACE_BIN run src/cli/gmodu.grace -- ai-bundle . --out AI_CONTEXT.md
+
+# Unified error-code catalog (HTTP status / redaction / AI fix hint)
+$GRACE_BIN run src/cli/gmodu.grace -- errors --format json
+
+# Targeted verification & machine-readable diagnostics for AI self-repair (<= 5s)
+$GRACE_BIN run src/cli/gmodu.grace -- verify . --changed src/data/sqlx.grace --format json
+
 # Rule catalog and explanation for a single rule
 $GRACE_BIN run src/cli/gmodu.grace -- explain-rule --list
 $GRACE_BIN run src/cli/gmodu.grace -- explain-rule b32
@@ -126,6 +136,14 @@ core  <-  { api, data, runtime }  <-  ai  <-  cli / examples
 | 32-route healing business application | `cli.healing_app` | Implemented (all 32 routes dispatch to six-primitive service, assessment/crisis, pack, RAG/cron/AI guard/fanout; idempotent, redacted) |
 | Fail-closed HTTP request bridge | `cli.healing_http` | Implemented (JWT verify, tenant & permission gates, `X-Gmodu-Code` header; no `h_ok` stubs remain) |
 | Parameterized PG life SQL executor | `data.pg_life_executor` | Implemented (1-based binding for `pg_life_store` SELECT/COUNT/UPDATE plans, tenant-exact, fail-closed) |
+| Complete AI context bundle | `cli.ai_bundle` + `cli.context` | Implemented (multi-line signature joining, dedup, struct fields, `RouteSpec`+`ScopeRoute` catalog, layer matrix, forbidden list, deterministic digest) |
+| Unified error-code catalog | `core.error_codes` | Implemented (103 unique codes, HTTP status / redaction / AI fix hint, fail-closed lookup) |
+| Machine-readable diagnostics & targeted verify | `cli.diagnostics` + `cli.verify_cmd` | Implemented (`file:line:rule:fix_hint:good_example`, redacted compiler stderr parse, targeted check/test by changed files) |
+| Declarative invariant annotations | `core.contract_annotations` + `cli.contract_check` | Implemented (`@tenant_required`, `@allowlist_ident`, `@bounded`, `@redact`, `@idempotent`, `@fail_closed`; 8th CI gate) |
+
+## AI-First P0 — 1–2 遍生成即达标
+
+`docs/AI_FIRST_P0.md` 锁定契约层改造：AI 拿到 `gmodu ai-bundle` 的完整公开边界（无断尾/无重复/含字段与全量路由），用 `gmodu errors` 确定错误码语义，改动后用 `gmodu verify --changed <csv>` 在 ≤5s 内得到 `file:line:rule:fix_hint:good_example` 机读诊断完成第 2 遍自修；`@tenant_required` 等声明式注解把语义不变量收敛为单一事实源，并作为 `gmodu ci` 第 8 道门禁。当前实测：648 个公开函数签名、144 个类型字段、46 条路由、103 个错误码、定向验证 1.9s / 0 diagnostics。
 
 ## New in 0.8.0
 

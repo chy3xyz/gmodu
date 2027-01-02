@@ -109,6 +109,105 @@ fn extract_route(line: str) -> str {
     ""
 }
 
+/// Maps scope identifiers used by `add(tbl, <scope>, ...)` to route prefixes.
+fn scope_from_token(s: str) -> str {
+    if str.contains(s, "SCOPE_ADMIN") { return "admin-api" }
+    if str.contains(s, "SCOPE_APP") { return "app-api" }
+    if str.contains(s, "SCOPE_PUBLIC") { return "public" }
+    ""
+}
+
+fn valid_scope_literal(s: str) -> bool {
+    if str.len(s) == 0 || is_http_method(s) { return false }
+    !str.contains(s, "/") && !str.contains(s, " ") && !str.contains(s, "\"")
+}
+
+/// Extracts `"METHOD <scope>/<path>"` from `add(tbl, <scope>, "METHOD", "/path", ...)`.
+fn extract_scope_route(line: str) -> str {
+    let parts = str.split(line, "\"")
+    if parts.len() < 7 { return "" }
+    let head = parts.get(0)
+    if !str.contains(head, "add(") { return "" }
+    let id_scope = scope_from_token(head)
+    if str.len(id_scope) > 0 {
+        let method = parts.get(1)
+        let path = parts.get(3)
+        if is_http_method(method) && str.starts_with(path, "/") {
+            return method + " " + id_scope + path
+        }
+        return ""
+    }
+    let scope = parts.get(1)
+    let method = parts.get(3)
+    let path = parts.get(5)
+    if valid_scope_literal(scope) && is_http_method(method) && str.starts_with(path, "/") {
+        return method + " " + scope + path
+    }
+    ""
+}
+
+fn parens_balanced(s: str) -> bool {
+    var open: i64 = 0
+    var close: i64 = 0
+    var in_quote = false
+    var i = 0
+    while i < str.len(s) {
+        let c = str.byte_at(s, i)
+        if c == 34 { in_quote = !in_quote }
+        if !in_quote {
+            if c == 40 { open += 1 }
+            if c == 41 { close += 1 }
+        }
+        i += 1
+    }
+    open > 0 && open == close
+}
+
+/// A signature is complete once parentheses balance and the tail is not a continuation.
+fn signature_complete(s: str) -> bool {
+    if !parens_balanced(s) { return false }
+    let t = str.trim(s)
+    if str.ends_with(t, ",") || str.ends_with(t, "(") || str.ends_with(t, "->")
+        || str.ends_with(t, "with") {
+        return false
+    }
+    true
+}
+
+/// Bounded (max 10 lines) end index for a multi-line `pub fn` signature.
+fn signature_end(lines: StrVec, start: i64) -> i64 {
+    var sig = strip_body(str.trim(lines.get(start)))
+    var line_no = start
+    var extra = 0
+    while !signature_complete(sig) && extra < 9 && line_no + 1 < lines.len() {
+        line_no += 1
+        let raw = str.trim(lines.get(line_no))
+        if is_comment(raw) { continue }
+        extra += 1
+        let part = strip_body(raw)
+        if str.len(part) > 0 { sig = sig + " " + part }
+    }
+    line_no
+}
+
+/// Joins stripped signature lines into one line without any function body.
+fn collect_signature(lines: StrVec, start: i64, end: i64) -> str {
+    var sb = StringBuilder.new()
+    var i = start
+    while i <= end {
+        let raw = str.trim(lines.get(i))
+        if !is_comment(raw) {
+            let part = strip_body(raw)
+            if str.len(part) > 0 {
+                if i > start { sb.push_str(" ") }
+                sb.push_str(part)
+            }
+        }
+        i += 1
+    }
+    sb.finish()
+}
+
 fn is_layer(name: str) -> bool {
     str.eq(name, "core") || str.eq(name, "api") || str.eq(name, "data")
         || str.eq(name, "runtime") || str.eq(name, "ai") || str.eq(name, "cli")
@@ -157,7 +256,7 @@ fn looks_like_finding(line: str) -> bool {
     false
 }
 
-/// Extracts declared `RouteSpec.new` routes from `<root>/examples/*.grace`.
+/// Extracts declared `RouteSpec.new` and scope `add(...)` routes from `<root>/examples/*.grace`.
 pub fn scan_app_routes(root: str) -> StrVec with fs.Read {
     var routes = StrVec.new()
     let dir = fs.path_join(root, "examples")
@@ -173,6 +272,8 @@ pub fn scan_app_routes(root: str) -> StrVec with fs.Read {
                 if !is_comment(trimmed) {
                     let route = extract_route(trimmed)
                     if str.len(route) > 0 { push_unique(routes, route) }
+                    let scoped = extract_scope_route(trimmed)
+                    if str.len(scoped) > 0 { push_unique(routes, scoped) }
                 }
                 li += 1
             }
@@ -206,18 +307,21 @@ pub fn scan_module(root: str, take module_name: str) -> ModuleContract with fs.R
                 let trimmed = str.trim(line)
                 if !is_comment(trimmed) {
                     if str.starts_with(trimmed, "pub fn ") {
-                        let sig = strip_body(trimmed)
-                        if str.len(sig) > 0 { functions.push(name + ":" + sig) }
+                        let end = signature_end(lines, li)
+                        let sig = collect_signature(lines, li, end)
+                        li = end
+                        if str.len(sig) > 0 { push_unique(functions, name + ":" + sig) }
+                    } else {
+                        let tname = pub_type_name(trimmed)
+                        if str.len(tname) > 0 { push_unique(types, name + ":" + tname) }
+                        let route = extract_route(trimmed)
+                        if str.len(route) > 0 { push_unique(routes, route) }
+                        let layer = top_layer(trimmed)
+                        if str.len(layer) > 0 && !str.eq(layer, module_name) {
+                            push_unique(dependencies, layer)
+                        }
+                        if looks_like_finding(trimmed) { findings += 1 }
                     }
-                    let tname = pub_type_name(trimmed)
-                    if str.len(tname) > 0 { types.push(name + ":" + tname) }
-                    let route = extract_route(trimmed)
-                    if str.len(route) > 0 { push_unique(routes, route) }
-                    let layer = top_layer(trimmed)
-                    if str.len(layer) > 0 && !str.eq(layer, module_name) {
-                        push_unique(dependencies, layer)
-                    }
-                    if looks_like_finding(trimmed) { findings += 1 }
                 }
                 li += 1
             }

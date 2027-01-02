@@ -52,11 +52,29 @@ for f in tests/*.grace; do
     "$GRACE_BIN" test --checked-arith "$f" | tail -1
 done
 
-echo "== gmodu ci (doctor + harden + selftest) =="
+echo "== gmodu ci (8 gates incl. contract-annotations) =="
 "$GRACE_BIN" run --checked-arith src/cli/gmodu.grace -- ci .
 
 echo "== gmodu ci --json contract =="
-"$GRACE_BIN" run --checked-arith src/cli/gmodu.grace -- ci . --json | tail -1 | grep -q '"ok":true'
+ci_json=$("$GRACE_BIN" run --checked-arith src/cli/gmodu.grace -- ci . --json | tail -1)
+printf '%s\n' "$ci_json" | grep -q '"ok":true'
+printf '%s\n' "$ci_json" | grep -q '"name":"contract-annotations","ok":true'
+
+echo "== gmodu ai-bundle contract completeness =="
+bundle_json=$("$GRACE_BIN" run --checked-arith src/cli/gmodu.grace -- ai-bundle . --format json)
+printf '%s\n' "$bundle_json" | grep -q '"digest":"v1:'
+printf '%s\n' "$bundle_json" | grep -q '"forbidden"'
+printf '%s\n' "$bundle_json" | grep -q '/life/contracts'
+
+echo "== gmodu errors catalog =="
+errors_json=$("$GRACE_BIN" run --checked-arith src/cli/gmodu.grace -- errors --format json)
+printf '%s\n' "$errors_json" | grep -q '"errors"'
+printf '%s\n' "$errors_json" | grep -q '"tenant_mismatch"'
+
+echo "== gmodu verify targeted diagnostics loop =="
+"$GRACE_BIN" run --checked-arith src/cli/gmodu.grace -- verify . --changed \
+  src/cli/ai_bundle.grace,src/core/error_codes.grace,src/cli/diagnostics.grace,src/cli/contract_check.grace \
+  --format json | tail -1 | grep -q '"ok":true'
 
 echo "== shop_api end-to-end HTTP self-test (--checked-arith) =="
 "$GRACE_BIN" run --checked-arith examples/shop_api.grace -- --self-test
