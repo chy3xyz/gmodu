@@ -77,7 +77,7 @@ $GRACE_BIN run src/cli/gmodu.grace -- patterns --catalog --format json
 $GRACE_BIN run src/cli/gmodu.grace -- patterns .
 
 # Contract version digest lock (prevents AI from using outdated APIs)
-$GRACE_BIN run src/cli/gmodu.grace -- contract-hash . --expect 'v1:6:566:155:46:103:0.8.0:0.5.7'
+$GRACE_BIN run src/cli/gmodu.grace -- contract-hash . --expect 'v1:6:584:160:46:103:0.8.0:0.5.7'
 
 # DDL + Industry Pack Manifest -> compilable scope routes, module skeleton and test stub
 $GRACE_BIN run src/cli/gmodu.grace -- scaffold-spec examples/healing_mvp/schema.sql \
@@ -170,10 +170,16 @@ core  <-  { api, data, runtime }  <-  ai  <-  cli / examples
 | DDL/Manifest compilable skeleton generator | `cli.scaffold_spec` | Implemented (20 tables / 32 ScopeRoutes / annotated module + runnable fail-closed test stub from `schema.sql` + `pack_healing.json`) |
 | Auto-generated fail-closed property tests | `cli.property_tests` | Implemented (6 PROP-01..06 invariant classes, targeted changed-file suite, runnable `grace test` output) |
 | Domain compliance policy pack | `core.compliance_policy` + `cli.policy_pack` | Implemented (18 rules: crisis/deny_topics/approval/tenant/privacy/billing, machine-readable AI context injection; 11th CI gate) |
+| Dialect-neutral SQL plan layer | `data.dialect` + `data.query_ir` | Implemented (`postgres`/`sqlite` placeholders & identifier whitelist, tenant always bind #1 and never interpolated, fail-closed `QueryPlan` for SELECT/COUNT/UPDATE) |
+| Compile-time model metadata & tenant guard | `data.model` + `data.model_types` | Implemented (`comptime for Type.fields(T)` column unrolling, tenant-column validation, tenant-bound CRUD SQL, no tenant-free query API) |
+
+## Unified Data P0+P1 — 统一 driver 与 ORM 设计落地
+
+`docs/UNIFIED_DATA_P0_P1.md` 明确「参考 zmodu sqlx 架构范式、不移植其 C 驱动层」：`data.dialect` / `data.query_ir` 统一方言与租户绑定计划，`data.model` 以 Grace `comptime for Type.fields(T)` 派生列并通过 API 形态强制租户护栏。已知编译器约束：`Type.fields(T)` 在泛型定义模块解析符号，故需反射的模型声明在 `src/data/model_types.grace`；`gmodu doctor` 新增 `src_imports_tests` 门禁防止生产源码反向导入测试。
 
 ## AI-First P2 — 骨架直出、属性测试与领域合规策略
 
-`docs/AI_FIRST_P2.md` 补齐复杂需求一次成功率的三块拼图：`gmodu scaffold-spec` 从 DDL + Industry Pack Manifest 直出可编译 32 路由 / 注解骨架与测试桩（`--out` 指向 gmodu 包根即可直接 `grace check` / `grace test`）；`gmodu property-tests` 按变更文件生成 6 类 fail-closed 属性测试套件；`gmodu compliance` 以 18 条机器可读规则校验并注入危机干预、`deny_topics` 与审批授权策略。当前 `gmodu ci` 共 11 道门禁全绿，契约哈希 `v1:6:566:155:46:103:0.8.0:0.5.7`。
+`docs/AI_FIRST_P2.md` 补齐复杂需求一次成功率的三块拼图：`gmodu scaffold-spec` 从 DDL + Industry Pack Manifest 直出可编译 32 路由 / 注解骨架与测试桩（`--out` 指向 gmodu 包根即可直接 `grace check` / `grace test`）；`gmodu property-tests` 按变更文件生成 6 类 fail-closed 属性测试套件；`gmodu compliance` 以 18 条机器可读规则校验并注入危机干预、`deny_topics` 与审批授权策略。当前 `gmodu ci` 共 11 道门禁全绿，P2 基线契约哈希 `v1:6:566:155:46:103:0.8.0:0.5.7`。
 
 ## AI-First P1 — 性能、事故前移与版本锁定
 

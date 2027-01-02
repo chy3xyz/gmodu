@@ -91,6 +91,17 @@ printf '%s\n' "$patterns_json" | grep -q '07afa74'
 
 echo "== gmodu contract-hash version lock =="
 "$GRACE_BIN" run --checked-arith src/cli/gmodu.grace -- contract-hash . --format json | grep -q '"compatible":true'
+"$GRACE_BIN" run --checked-arith src/cli/gmodu.grace -- contract-hash . \
+  --expect 'v1:6:584:160:46:103:0.8.0:0.5.7' --format json | grep -q '"compatible":true'
+
+echo "== unified data layer & doctor no-src-tests-import gate =="
+for mod in dialect query_ir model model_types; do
+    test -f "src/data/${mod}.grace"
+done
+if "$GRACE_BIN" run --checked-arith src/cli/gmodu.grace -- doctor . | grep -q 'src_imports_tests'; then
+    echo "error: production source must not import tests" >&2
+    exit 1
+fi
 
 echo "== gmodu P2 scaffold-spec / property-tests / compliance gates =="
 scaffold_json=$("$GRACE_BIN" run --checked-arith src/cli/gmodu.grace -- scaffold-spec \

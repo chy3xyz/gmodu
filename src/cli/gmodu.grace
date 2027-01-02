@@ -101,6 +101,15 @@ fn is_layer_ref(body: str, layer: str) -> bool {
     str.eq(body, layer) || str.starts_with(body, layer + ".") || str.starts_with(body, layer + ".*")
 }
 
+fn is_test_import(line: str) -> bool {
+    let t = str.trim(line)
+    if !str.starts_with(t, "use ") { return false }
+    let words = str.split(t, " ")
+    if words.len() < 2 { return false }
+    let body = words.get(1)
+    str.eq(body, "tests") || str.starts_with(body, "tests.") || str.starts_with(body, "tests.*")
+}
+
 fn layer_allows(from: str, to: str) -> bool {
     if str.len(to) == 0 || str.eq(from, to) || str.eq(from, "cli") { return true }
     if str.eq(from, "core") { return false }
@@ -128,6 +137,9 @@ fn doctor(root: str) -> i64 with fs.Read {
                 var li: i64 = 0
                 while li < lines.len() {
                     let line = lines.get(li)
+                    if is_test_import(line) {
+                        findings.push("fatal|src_imports_tests|" + path + "|production module must not import tests")
+                    }
                     let to = imported_layer(line)
                     if str.len(to) > 0 && !layer_allows(from, to) {
                         findings.push("fatal|layer_violation|" + path + "|" + from + " -> " + to)
