@@ -25,6 +25,7 @@ use std.http
 use std.http.{HttpServer, Request, Response}
 use std.net.{TcpListener, TcpStream}
 use std.postgres.{PgConn}
+use std.sqlite
 use std.json.{JsonDoc, validate as json_valid}
 use core.industry_pack
 use api.app_scope
@@ -54,6 +55,10 @@ use runtime.race_governance
 use cli.healing_app
 use cli.healing_http
 use data.pg_life_executor
+use data.query_ir
+use data.exec_result
+use data.sqlite_executor
+use data.pg_executor
 
 const SELFTEST_SECRET: str = "gmodu-healing-mvp-selftest-secret"
 const MANIFEST_PATH: str = "examples/healing_mvp/pack_healing.json"
@@ -879,6 +884,41 @@ fn router_check(take table: ScopeTable) -> i64 with net.Tcp {
     0
 }
 
+/// Unified Data P2: shared `QueryPlan` -> `ExecResult` contract on in-memory SQLite.
+fn p2_unified_exec_check() -> i64 {
+    var db = sqlite.open_memory()
+    assert db.exec(sql"CREATE TABLE exec_parity (id INTEGER PRIMARY KEY, tenant_id TEXT NOT NULL, status TEXT)")
+    assert db.exec(sql"INSERT INTO exec_parity (id, tenant_id, status) VALUES (10, 't1', 'active'), (20, 't2', 'draft')")
+
+    let sel = query_ir.build_select("sqlite", "exec_parity", "tenant_id", StrVec.new(), "", "id ASC", 50, 0, "t1")
+    assert sel.ok && sel.bind_count == 1
+    let sres = sqlite_executor.exec_select(db, sel, "t1", StrVec.new())
+    assert sres.ok && sres.rows == 1 && sres.count == 1 && sres.ids.len() == 1
+    let srpt = exec_result.report_json(sres)
+    assert json_valid(srpt) && !str.contains(srpt, "t1") && !str.contains(srpt, "active")
+
+    let cnt = query_ir.build_count("sqlite", "exec_parity", "tenant_id", "", "t2")
+    assert cnt.ok
+    let cres = sqlite_executor.exec_count(db, cnt, "t2", StrVec.new())
+    assert cres.ok && cres.count == 1
+
+    let upd = query_ir.build_update("sqlite", "exec_parity", "tenant_id", "status", "t1")
+    assert upd.ok && upd.bind_count == 3
+    let ures = sqlite_executor.exec_update(db, upd, "t1", "renewing", 10)
+    assert ures.ok && ures.affected == 1
+
+    let cross = query_ir.build_update("sqlite", "exec_parity", "tenant_id", "status", "t2")
+    let xres = sqlite_executor.exec_update(db, cross, "t2", "void", 10)
+    assert !xres.ok || xres.affected == 0
+
+    let bad_sel = query_ir.build_select("sqlite", "exec_parity", "tenant_id", StrVec.new(), "", "", 50, 0, "t1")
+    let bad = sqlite_executor.exec_select(db, bad_sel, "bad tenant", StrVec.new())
+    assert !bad.ok && str.eq(bad.code, exec_result.ERR_INVALID_TENANT)
+    assert exec_result.http_status(bad.code) == 400
+        && exec_result.is_redacted(exec_result.ERR_EXEC_ERROR)
+    0
+}
+
 /// Live PostgreSQL tenant-isolation check using the sqlx-generated page SQL.
 fn pg_check(take dsn: str) -> i64 with net.Tcp {
     var conn = PgConn.connect(dsn)
@@ -972,6 +1012,27 @@ fn pg_check(take dsn: str) -> i64 with net.Tcp {
     let cross_plan = pg_life_store.plan_for(pg_life_store.TABLE_CONTRACT, "tenant_id", "2", "status")
     let cross_res = pg_life_executor.exec_update(conn, cross_plan, "2", "void", 10)
     assert !cross_res.ok || cross_res.affected == 0
+
+    // Unified Data P2: same QueryPlan -> ExecResult contract on live PostgreSQL.
+    assert conn.exec(sql"CREATE TEMP TABLE exec_parity (id BIGINT, tenant_id TEXT NOT NULL, status TEXT) ON COMMIT DROP")
+    assert conn.exec(sql"INSERT INTO exec_parity (id, tenant_id, status) VALUES (10, 't1', 'active'), (20, 't2', 'draft')")
+    let psel = query_ir.build_select("postgres", "exec_parity", "tenant_id", StrVec.new(), "", "id ASC", 50, 0, "t1")
+    assert psel.ok && psel.bind_count == 1
+    let pres = pg_executor.exec_select(conn, psel, "t1", StrVec.new())
+    assert pres.ok && pres.rows == 1 && pres.count == 1 && pres.ids.len() == 1
+        && str.eq(pres.ids.get(0), "10")
+    let prpt = exec_result.report_json(pres)
+    assert json_valid(prpt) && !str.contains(prpt, "t1") && !str.contains(prpt, "active")
+    let pcnt = query_ir.build_count("postgres", "exec_parity", "tenant_id", "", "t2")
+    let pcres = pg_executor.exec_count(conn, pcnt, "t2", StrVec.new())
+    assert pcres.ok && pcres.count == 1
+    let pupd = query_ir.build_update("postgres", "exec_parity", "tenant_id", "status", "t1")
+    assert pupd.ok && pupd.bind_count == 3
+    let pu_res = pg_executor.exec_update(conn, pupd, "t1", "renewing", 10)
+    assert pu_res.ok && pu_res.affected == 1
+    let pbad_sel = query_ir.build_select("postgres", "exec_parity", "tenant_id", StrVec.new(), "", "", 50, 0, "t3")
+    let pbad_res = pg_executor.exec_select(conn, pbad_sel, "t3", StrVec.new())
+    assert pbad_res.ok && pbad_res.count == 0
     assert conn.commit()
 
     let _ = conn.exec(sql"DROP TABLE IF EXISTS gmodu_healing_mvp_test")
@@ -1018,6 +1079,9 @@ fn main() -> i64 with fs.Read + net.Tcp {
     let _ = p26_race_governance_check()
     println("gmodu healing-mvp P2.6 gates passed: life-service/ws-frame-rpc/pg-life-plan/race-governance")
     println("gmodu healing-mvp P2.7 gates passed: scope-dispatcher/healing-app/healing-http/pg-life-executor")
+
+    let _ = p2_unified_exec_check()
+    println("gmodu healing-mvp Unified Data P2 gates passed: exec-result/sqlite-executor")
 
     // P2.7: initialize the controlled single-worker app state before serving.
 

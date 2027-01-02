@@ -97,6 +97,12 @@ pub fn all_errors() -> Vec[ErrorSpec] {
         "Check the caller role and scope allowlist before allowing the operation."))
     out.push(spec("internal_error", 500, true, "core",
         "Fail closed on the internal invariant and emit a redacted diagnostic only."))
+    out.push(spec("exec_bind_mismatch", 400, true, "data",
+        "Match the supplied bind arguments to QueryPlan.bind_count before preparing SQL."))
+    out.push(spec("exec_dialect_mismatch", 400, true, "data",
+        "Use the executor matching QueryPlan.dialect (postgres or sqlite)."))
+    out.push(spec("exec_invalid_plan", 400, true, "data",
+        "Build the QueryPlan with data.query_ir builders and check plan.ok before executing."))
     out.push(spec("invalid_billing", 400, false, "core",
         "Validate billing amount, currency and due-at fields before mutating state."))
     out.push(spec("invalid_channel", 400, false, "core",

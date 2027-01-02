@@ -196,7 +196,7 @@ pub fn report_text(rep: ContractReport) -> str
 | 项 | 实测结果 |
 |---|---|
 | 公开契约 | 648 个公开函数签名（多行完整、无重复、保留 `with net.Tcp`）、144 个类型字段、46 条路由（`RouteSpec` 13 + `ScopeRoute` 32，去重后 46）、6 条禁止项、确定性 digest |
-| 错误码 | `core.error_codes` 103 个唯一码，`validate_catalog()` 0 findings；未知码 fail-closed 500 + redact=true |
+| 错误码 | `core.error_codes` 103 个唯一码（P0 基线；Unified Data P2 后增至 106 个，含 `exec_invalid_plan`/`exec_dialect_mismatch`/`exec_bind_mismatch`），`validate_catalog()` 0 findings；未知码 fail-closed 500 + redact=true |
 | 定向验证 | `gmodu verify . --changed <4 files> --format json` 命中 6 道门禁（4 静态 + `grace_check` + `grace_test`），1.9s / 0 diagnostics；负向夹具（动态 SQL）返回 `EXIT=1`、`dynamic_sql|line=4|fix_hint` |
 | 声明式注解 | `check_all` 扫描 88 文件，3 处示范注解（`data.sqlx.build_page`、`cli.healing_app.handle`、`data.pg_life_executor.exec_select`），0 findings；第 8 道 CI 门禁 |
 | 全量 CI | `./tools/ci_check.sh` EXIT=0，25.8s；60 测试文件 / 413 用例 0 failed；8 道门禁 0 findings；静态槽位保持 27，0 新增 `static mut` |

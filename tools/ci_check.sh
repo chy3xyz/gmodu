@@ -92,7 +92,7 @@ printf '%s\n' "$patterns_json" | grep -q '07afa74'
 echo "== gmodu contract-hash version lock =="
 "$GRACE_BIN" run --checked-arith src/cli/gmodu.grace -- contract-hash . --format json | grep -q '"compatible":true'
 "$GRACE_BIN" run --checked-arith src/cli/gmodu.grace -- contract-hash . \
-  --expect 'v1:6:584:160:46:103:0.8.0:0.5.7' --format json | grep -q '"compatible":true'
+  --expect 'v1:6:596:161:46:106:0.8.0:0.5.7' --format json | grep -q '"compatible":true'
 
 echo "== unified data layer & doctor no-src-tests-import gate =="
 for mod in dialect query_ir model model_types; do

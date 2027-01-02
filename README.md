@@ -77,7 +77,7 @@ $GRACE_BIN run src/cli/gmodu.grace -- patterns --catalog --format json
 $GRACE_BIN run src/cli/gmodu.grace -- patterns .
 
 # Contract version digest lock (prevents AI from using outdated APIs)
-$GRACE_BIN run src/cli/gmodu.grace -- contract-hash . --expect 'v1:6:584:160:46:103:0.8.0:0.5.7'
+$GRACE_BIN run src/cli/gmodu.grace -- contract-hash . --expect 'v1:6:596:161:46:106:0.8.0:0.5.7'
 
 # DDL + Industry Pack Manifest -> compilable scope routes, module skeleton and test stub
 $GRACE_BIN run src/cli/gmodu.grace -- scaffold-spec examples/healing_mvp/schema.sql \
@@ -161,7 +161,7 @@ core  <-  { api, data, runtime }  <-  ai  <-  cli / examples
 | Fail-closed HTTP request bridge | `cli.healing_http` | Implemented (JWT verify, tenant & permission gates, `X-Gmodu-Code` header; no `h_ok` stubs remain) |
 | Parameterized PG life SQL executor | `data.pg_life_executor` | Implemented (1-based binding for `pg_life_store` SELECT/COUNT/UPDATE plans, tenant-exact, fail-closed) |
 | Complete AI context bundle | `cli.ai_bundle` + `cli.context` | Implemented (multi-line signature joining, dedup, struct fields, `RouteSpec`+`ScopeRoute` catalog, layer matrix, forbidden list, deterministic digest) |
-| Unified error-code catalog | `core.error_codes` | Implemented (103 unique codes, HTTP status / redaction / AI fix hint, fail-closed lookup) |
+| Unified error-code catalog | `core.error_codes` | Implemented (106 unique codes, HTTP status / redaction / AI fix hint, fail-closed lookup) |
 | Machine-readable diagnostics & targeted verify | `cli.diagnostics` + `cli.verify_cmd` | Implemented (`file:line:rule:fix_hint:good_example`, redacted compiler stderr parse, targeted check/test by changed files) |
 | Declarative invariant annotations | `core.contract_annotations` + `cli.contract_check` | Implemented (`@tenant_required`, `@allowlist_ident`, `@bounded`, `@redact`, `@idempotent`, `@fail_closed`; 8th CI gate) |
 | Unified resource budget gate | `core.budget` + `cli.budget_check` | Implemented (23 budget rules, unbounded loop/growth, missing TCP timeout, limit exceeded; 9th CI gate) |
@@ -172,6 +172,11 @@ core  <-  { api, data, runtime }  <-  ai  <-  cli / examples
 | Domain compliance policy pack | `core.compliance_policy` + `cli.policy_pack` | Implemented (18 rules: crisis/deny_topics/approval/tenant/privacy/billing, machine-readable AI context injection; 11th CI gate) |
 | Dialect-neutral SQL plan layer | `data.dialect` + `data.query_ir` | Implemented (`postgres`/`sqlite` placeholders & identifier whitelist, tenant always bind #1 and never interpolated, fail-closed `QueryPlan` for SELECT/COUNT/UPDATE) |
 | Compile-time model metadata & tenant guard | `data.model` + `data.model_types` | Implemented (`comptime for Type.fields(T)` column unrolling, tenant-column validation, tenant-bound CRUD SQL, no tenant-free query API) |
+| Dual-stack thin executor convergence | `data.exec_result` + `data.sqlite_executor` + `data.pg_executor` | Implemented (one `QueryPlan` + `#1 tenant` bind order + redacted `ExecResult` across in-memory SQLite and live PostgreSQL; no unified connection trait) |
+
+## Unified Data P2 — 双栈薄 executor 归拢
+
+`docs/UNIFIED_DATA_P2.md` 把 P0/P1 的 `QueryPlan` 接到统一执行面：`data.exec_result` 提供共享脱敏 `ExecResult`（含 `core.error_codes` 状态/脱敏映射与 3 个新错误码 `exec_invalid_plan` / `exec_dialect_mismatch` / `exec_bind_mismatch`），`data.sqlite_executor`（`std.sqlite` 预处理 `?` 绑定，含 UPDATE 占位符重排）与 `data.pg_executor`（`std.postgres` 1-based `$N` 绑定）消费同一计划并遵守同一绑定序；连接对象仍按方言分离，不引入统一连接 trait。`examples/healing_mvp.grace --self-test [--pg]` 增加双栈对照自检；契约哈希 `v1:6:596:161:46:106:0.8.0:0.5.7`。
 
 ## Unified Data P0+P1 — 统一 driver 与 ORM 设计落地
 
