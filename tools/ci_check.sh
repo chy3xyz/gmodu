@@ -52,7 +52,7 @@ for f in tests/*.grace; do
     "$GRACE_BIN" test --checked-arith "$f" | tail -1
 done
 
-echo "== gmodu ci (8 gates incl. contract-annotations) =="
+echo "== gmodu ci (11 gates incl. compliance-policy) =="
 "$GRACE_BIN" run --checked-arith src/cli/gmodu.grace -- ci .
 
 echo "== gmodu ci --json contract =="
@@ -61,6 +61,7 @@ printf '%s\n' "$ci_json" | grep -q '"ok":true'
 printf '%s\n' "$ci_json" | grep -q '"name":"contract-annotations","ok":true'
 printf '%s\n' "$ci_json" | grep -q '"name":"resource-budget","ok":true'
 printf '%s\n' "$ci_json" | grep -q '"name":"golden-patterns","ok":true'
+printf '%s\n' "$ci_json" | grep -q '"name":"compliance-policy","ok":true'
 
 echo "== gmodu ai-bundle contract completeness =="
 bundle_json=$("$GRACE_BIN" run --checked-arith src/cli/gmodu.grace -- ai-bundle . --format json)
@@ -90,6 +91,22 @@ printf '%s\n' "$patterns_json" | grep -q '07afa74'
 
 echo "== gmodu contract-hash version lock =="
 "$GRACE_BIN" run --checked-arith src/cli/gmodu.grace -- contract-hash . --format json | grep -q '"compatible":true'
+
+echo "== gmodu P2 scaffold-spec / property-tests / compliance gates =="
+scaffold_json=$("$GRACE_BIN" run --checked-arith src/cli/gmodu.grace -- scaffold-spec \
+  examples/healing_mvp/schema.sql --manifest examples/healing_mvp/pack_healing.json --name probe)
+printf '%s\n' "$scaffold_json" | grep -q '"tables":20'
+printf '%s\n' "$scaffold_json" | grep -q '"routes":32'
+printf '%s\n' "$scaffold_json" | grep -q '"finding_count":0'
+"$GRACE_BIN" run --checked-arith src/cli/gmodu.grace -- property-tests . --changed \
+  src/data/sqlx.grace,src/cli/healing_app.grace --format json | grep -q '"files":2'
+"$GRACE_BIN" run --checked-arith src/cli/gmodu.grace -- compliance \
+  examples/healing_mvp/pack_healing.json --format json | grep -q '"blockers":0'
+if "$GRACE_BIN" run --checked-arith src/cli/gmodu.grace -- compliance \
+  examples/healing_mvp/pack_healing.json --role guest --action approval > /dev/null 2>&1; then
+    echo "error: compliance policy failed to reject unauthorized approval" >&2
+    exit 1
+fi
 
 echo "== shop_api end-to-end HTTP self-test (--checked-arith) =="
 "$GRACE_BIN" run --checked-arith examples/shop_api.grace -- --self-test

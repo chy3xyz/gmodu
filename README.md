@@ -77,7 +77,20 @@ $GRACE_BIN run src/cli/gmodu.grace -- patterns --catalog --format json
 $GRACE_BIN run src/cli/gmodu.grace -- patterns .
 
 # Contract version digest lock (prevents AI from using outdated APIs)
-$GRACE_BIN run src/cli/gmodu.grace -- contract-hash . --expect 'v1:6:544:148:46:103:0.8.0:0.5.7'
+$GRACE_BIN run src/cli/gmodu.grace -- contract-hash . --expect 'v1:6:566:155:46:103:0.8.0:0.5.7'
+
+# DDL + Industry Pack Manifest -> compilable scope routes, module skeleton and test stub
+$GRACE_BIN run src/cli/gmodu.grace -- scaffold-spec examples/healing_mvp/schema.sql \
+  --manifest examples/healing_mvp/pack_healing.json --name healing --out .
+
+# Auto-generated fail-closed property test suite (6 invariant classes)
+$GRACE_BIN run src/cli/gmodu.grace -- property-tests --catalog --format json
+$GRACE_BIN run src/cli/gmodu.grace -- property-tests . --changed src/data/sqlx.grace --out /tmp/gmodu_props
+
+# Machine-readable domain compliance policy (11th CI gate)
+$GRACE_BIN run src/cli/gmodu.grace -- compliance examples/healing_mvp/pack_healing.json --format json
+$GRACE_BIN run src/cli/gmodu.grace -- compliance examples/healing_mvp/pack_healing.json \
+  --role guest --action approval
 
 # Rule catalog and explanation for a single rule
 $GRACE_BIN run src/cli/gmodu.grace -- explain-rule --list
@@ -154,10 +167,17 @@ core  <-  { api, data, runtime }  <-  ai  <-  cli / examples
 | Unified resource budget gate | `core.budget` + `cli.budget_check` | Implemented (23 budget rules, unbounded loop/growth, missing TCP timeout, limit exceeded; 9th CI gate) |
 | Golden templates & incident anti-patterns | `cli.patterns` | Implemented (10 P-01..P-10 patterns, 5 blocker scanners incl. missing `take` and `fn(T)` take-callback; 10th CI gate) |
 | Contract version digest lock | `cli.contract_hash` | Implemented (deterministic digest locking module counts, routes, error codes, package & Grace versions) |
+| DDL/Manifest compilable skeleton generator | `cli.scaffold_spec` | Implemented (20 tables / 32 ScopeRoutes / annotated module + runnable fail-closed test stub from `schema.sql` + `pack_healing.json`) |
+| Auto-generated fail-closed property tests | `cli.property_tests` | Implemented (6 PROP-01..06 invariant classes, targeted changed-file suite, runnable `grace test` output) |
+| Domain compliance policy pack | `core.compliance_policy` + `cli.policy_pack` | Implemented (18 rules: crisis/deny_topics/approval/tenant/privacy/billing, machine-readable AI context injection; 11th CI gate) |
+
+## AI-First P2 — 骨架直出、属性测试与领域合规策略
+
+`docs/AI_FIRST_P2.md` 补齐复杂需求一次成功率的三块拼图：`gmodu scaffold-spec` 从 DDL + Industry Pack Manifest 直出可编译 32 路由 / 注解骨架与测试桩（`--out` 指向 gmodu 包根即可直接 `grace check` / `grace test`）；`gmodu property-tests` 按变更文件生成 6 类 fail-closed 属性测试套件；`gmodu compliance` 以 18 条机器可读规则校验并注入危机干预、`deny_topics` 与审批授权策略。当前 `gmodu ci` 共 11 道门禁全绿，契约哈希 `v1:6:566:155:46:103:0.8.0:0.5.7`。
 
 ## AI-First P1 — 性能、事故前移与版本锁定
 
-`docs/AI_FIRST_P1.md` 把三类风险变成门禁：23 项统一预算（`gmodu budget`，9th gate）、10 条黄金/反例模板与 5 条事故反模式扫描（`gmodu patterns`，10th gate）、生成前契约版本哈希（`gmodu contract-hash`，实测 `v1:6:544:148:46:103:0.8.0:0.5.7`）。当前 `gmodu ci` 共 10 道门禁全绿。
+`docs/AI_FIRST_P1.md` 把三类风险变成门禁：23 项统一预算（`gmodu budget`，9th gate）、10 条黄金/反例模板与 5 条事故反模式扫描（`gmodu patterns`，10th gate）、生成前契约版本哈希（`gmodu contract-hash`，实测 `v1:6:544:148:46:103:0.8.0:0.5.7` 为 P1 基线）。
 
 ## AI-First P0 — 1–2 遍生成即达标
 

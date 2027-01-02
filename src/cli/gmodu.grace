@@ -18,11 +18,18 @@
 //!   gmodu explain-rule <id | --list>
 //!                        explain an audit rule with examples and fix hints
 //!   gmodu ci <dir> [--json]  run all gates (JSON report and bounded log)
+//!   gmodu scaffold-spec <schema.sql> [--manifest pack.json] [--name app] [--out dir]
+//!                        generate compilable scope routes, module skeleton and test stub
+//!   gmodu property-tests <dir> [--changed csv] [--catalog] [--out dir]
+//!                        generate runnable fail-closed property test suite
+//!   gmodu compliance <pack.json> [--catalog] [--role r --action a --topic t] [--format json]
+//!                        validate and inject machine-readable domain compliance policy
 //!   gmodu selftest       run all built-in core invariants
 //!   gmodu help           show usage
 
 use std.cli.{Cli}
 use std.fs
+use std.json
 use std.sqlite.{Sqlite}
 use std.str
 use std.sys
@@ -30,6 +37,7 @@ use std.time
 use core.module.{ModuleGraph, ModuleSpec}
 use core.error_codes
 use core.budget
+use core.compliance_policy
 use core.eventbus.{EventBus, Event}
 use api.route
 use api.jwt
@@ -51,6 +59,9 @@ use cli.contract_check
 use cli.budget_check
 use cli.patterns
 use cli.contract_hash
+use cli.scaffold_spec
+use cli.property_tests
+use cli.policy_pack
 use cli.rules
 use cli.audit_rules
 use cli.ci_report
@@ -764,6 +775,126 @@ fn contract_hash_cmd(target: str, expected: str, format: str) -> i64 with fs.Rea
     1
 }
 
+fn scaffold_spec_cmd(sql_path: str, manifest_path: str, app_name: str, out_dir: str) -> i64 with fs.Read + fs.Write {
+    if !fs.exists(sql_path) {
+        eprintln("gmodu scaffold-spec: schema not found: " + sql_path)
+        return 1
+    }
+    let sql = fs.read_text(sql_path)
+    var manifest = ""
+    if str.len(manifest_path) > 0 {
+        if !fs.exists(manifest_path) {
+            eprintln("gmodu scaffold-spec: manifest not found: " + manifest_path)
+            return 1
+        }
+        manifest = fs.read_text(manifest_path)
+    }
+    let plan = scaffold_spec.plan_from_spec(sql, manifest, app_name)
+    println(scaffold_spec.report_json(plan))
+    if plan.findings.len() > 0 { return 1 }
+    if str.len(out_dir) == 0 { return 0 }
+    let written = scaffold_spec.write_plan(plan, out_dir)
+    println(written)
+    if str.starts_with(written, "error|") { return 1 }
+    0
+}
+
+fn property_tests_cmd(root: str, changed: str, out_dir: str, catalog: bool, format: str) -> i64 with fs.Read + fs.Write {
+    if catalog {
+        if str.eq(format, "json") { println(property_tests.catalog_json()) }
+        else { println("gmodu property-tests catalog: " + str.from_i64(property_tests.all_properties().len()) + " properties") }
+        return 0
+    }
+    var list = StrVec.new()
+    if str.len(changed) > 0 { list = str.split(changed, ",") }
+    let suite = property_tests.build_suite(root, list)
+    if str.eq(format, "json") {
+        println(property_tests.report_json(suite))
+    } else {
+        println("gmodu property-tests: " + str.from_i64(suite.files) +
+            " files, " + str.from_i64(suite.cases.len()) +
+            " cases, " + str.from_i64(suite.findings.len()) + " findings")
+    }
+    if str.len(out_dir) > 0 {
+        let path = property_tests.write_suite(suite, out_dir)
+        println(path)
+        if str.starts_with(path, "error|") { return 1 }
+    }
+    var blockers: i64 = 0
+    var i: i64 = 0
+    while i < suite.findings.len() {
+        if str.eq(suite.findings[i].severity, diagnostics.SEVERITY_BLOCKER) { blockers += 1 }
+        i += 1
+    }
+    if blockers > 0 { return 1 }
+    0
+}
+
+fn compliance_cmd(pack_path: str, role: str, action: str, topic: str, catalog: bool, format: str) -> i64 with fs.Read {
+    if catalog {
+        if str.eq(format, "json") { println(compliance_policy.catalog_json()) }
+        else { println("gmodu compliance catalog: " + str.from_i64(compliance_policy.all_rules().len()) + " rules") }
+        return 0
+    }
+    let rule_findings = compliance_policy.validate_rules()
+    if rule_findings.len() > 0 {
+        eprintln("gmodu compliance: " + str.from_i64(rule_findings.len()) + " invalid policy rules")
+        return 1
+    }
+    if !fs.exists(pack_path) {
+        eprintln("gmodu compliance: pack not found: " + pack_path)
+        return 1
+    }
+    let p = policy_pack.check_pack(policy_pack.parse_pack(fs.read_text(pack_path)))
+    if p.findings.len() > 0 { return 1 }
+    if str.len(role) > 0 {
+        let eff_action = if str.len(action) == 0 { compliance_policy.ACTION_ASSESSMENT } else { action }
+        var topics = StrVec.new()
+        if str.len(topic) > 0 { topics.push(topic) }
+        let d = compliance_policy.evaluate(role, eff_action,
+            topics, p.required_flags.clone(), false, 0)
+        let allowed = d.allowed
+        println(compliance_policy.decision_json(d))
+        let ctx = policy_pack.inject_context(p, role, eff_action)
+        println(ctx)
+        if !allowed { return 1 }
+        return 0
+    }
+    if str.eq(format, "json") { println(policy_pack.report_json(p)) }
+    else {
+        println("gmodu compliance: pack=" + p.pack_code + " version=" + p.version +
+            " deny_topics=" + str.from_i64(p.deny_topics.len()) +
+            " flags=" + str.from_i64(p.required_flags.len()) +
+            " approvals=" + str.from_i64(p.approvals.len()) +
+            " findings=" + str.from_i64(p.findings.len()))
+    }
+    0
+}
+
+fn compliance_gate(root: str) -> i64 with fs.Read {
+    let rule_findings = compliance_policy.validate_rules()
+    if rule_findings.len() > 0 {
+        eprintln("gmodu compliance-policy: " + str.from_i64(rule_findings.len()) + " invalid rules")
+        return 1
+    }
+    let pack_path = fs.path_join(fs.path_join(root, "examples/healing_mvp"), "pack_healing.json")
+    if !fs.exists(pack_path) {
+        eprintln("gmodu compliance-policy: missing " + pack_path)
+        return 1
+    }
+    let p = policy_pack.check_pack(policy_pack.parse_pack(fs.read_text(pack_path)))
+    if p.findings.len() > 0 {
+        eprintln(policy_pack.report_json(p))
+        return 1
+    }
+    let ctx = policy_pack.inject_context(p, "admin", compliance_policy.ACTION_ASSESSMENT)
+    if !json.validate(ctx) {
+        eprintln("gmodu compliance-policy: invalid injected policy context")
+        return 1
+    }
+    0
+}
+
 fn main() -> i64 with fs.Read + fs.Write {
     var cmd = Cli.new("gmodu", GMODU_VERSION, "Grace modular monolith & fail-closed AI framework")
     cmd.opt("name", "n", "app", "Application name for scaffold")
@@ -772,7 +903,11 @@ fn main() -> i64 with fs.Read + fs.Write {
     cmd.opt("module", "m", "", "Module name for context command")
     cmd.opt("changed", "c", "", "Comma-separated changed file paths for verify")
     cmd.opt("expect", "e", "", "Expected contract digest for contract-hash")
-    cmd.flag("catalog", "l", "Print rule/budget/pattern catalog")
+    cmd.opt("manifest", "p", "", "Industry Pack Manifest JSON for scaffold-spec")
+    cmd.opt("role", "r", "", "Role for compliance policy evaluation")
+    cmd.opt("action", "a", "", "Action for compliance policy evaluation")
+    cmd.opt("topic", "t", "", "Topic to evaluate against deny_topics")
+    cmd.flag("catalog", "l", "Print rule/budget/pattern/property catalog")
     cmd.flag("json", "j", "Emit JSON CI report")
     let _ = cmd.parse()
     if cmd.wants_help() {
@@ -798,6 +933,7 @@ fn main() -> i64 with fs.Read + fs.Write {
         let c = contract_check_dir(target)
         let b = budget_dir(target, "text", false)
         let p = patterns_dir(target, "text", false)
+        let cp = compliance_gate(target)
         var rep = ci_report.new()
         rep.add("doctor", d == 0, "layer import boundary")
         rep.add("harden", h == 0, "dynamic SQL / secrets / FFI")
@@ -809,6 +945,7 @@ fn main() -> i64 with fs.Read + fs.Write {
         rep.add("contract-annotations", c == 0, "declarative invariant annotations")
         rep.add("resource-budget", b == 0, "bounded resources and timeout gates")
         rep.add("golden-patterns", p == 0, "incident-derived golden/anti-pattern rules")
+        rep.add("compliance-policy", cp == 0, "domain crisis/deny-topic/approval policy pack")
         let final_rep = rep.finalize()
         if cmd.has("json") {
             println(ci_report.to_json(final_rep))
@@ -876,6 +1013,23 @@ fn main() -> i64 with fs.Read + fs.Write {
     }
     if str.eq(sub, "contract-hash") {
         return contract_hash_cmd(target, cmd.get("expect"), cmd.get("format"))
+    }
+    if str.eq(sub, "scaffold-spec") {
+        let sql_path = if cmd.pos_count() > 1 { cmd.pos(1) } else { "" }
+        if str.len(sql_path) == 0 {
+            eprintln("usage: gmodu scaffold-spec <schema.sql> [--manifest pack.json] [--name app] [--out dir]")
+            return 1
+        }
+        return scaffold_spec_cmd(sql_path, cmd.get("manifest"), cmd.get("name"), cmd.get("out"))
+    }
+    if str.eq(sub, "property-tests") {
+        return property_tests_cmd(target, cmd.get("changed"), cmd.get("out"),
+            cmd.has("catalog"), cmd.get("format"))
+    }
+    if str.eq(sub, "compliance") {
+        let arg = if cmd.pos_count() > 1 { cmd.pos(1) } else { "examples/healing_mvp/pack_healing.json" }
+        return compliance_cmd(arg, cmd.get("role"), cmd.get("action"), cmd.get("topic"),
+            cmd.has("catalog"), cmd.get("format"))
     }
     if str.eq(sub, "explain-rule") {
         let arg = if cmd.pos_count() > 1 { cmd.pos(1) } else { "" }
