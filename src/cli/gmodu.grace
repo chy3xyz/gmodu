@@ -29,6 +29,7 @@ use std.sys
 use std.time
 use core.module.{ModuleGraph, ModuleSpec}
 use core.error_codes
+use core.budget
 use core.eventbus.{EventBus, Event}
 use api.route
 use api.jwt
@@ -47,6 +48,9 @@ use cli.ai_bundle
 use cli.diagnostics
 use cli.verify_cmd
 use cli.contract_check
+use cli.budget_check
+use cli.patterns
+use cli.contract_hash
 use cli.rules
 use cli.audit_rules
 use cli.ci_report
@@ -679,6 +683,87 @@ fn verify_entry(target: str, changed_csv: str, grace_bin: str, format: str) -> i
     1
 }
 
+fn grace_version() -> str with fs.Read {
+    let env_ver = sys.env("GRACE_VERSION") ?? ""
+    if str.len(env_ver) > 0 { return env_ver }
+    let gbin = grace_bin_path()
+    if !fs.exists(gbin) { return "" }
+    var argv = StrVec.new()
+    argv.push(gbin)
+    argv.push("--version")
+    if sys.exec_capture(argv) != 0 { return "" }
+    let words = str.split(sys.last_stdout(), " ")
+    var i = 0
+    while i < words.len() {
+        let w = str.trim(words.get(i))
+        if str.len(w) > 0 && str.contains(w, ".") {
+            let c = str.byte_at(w, 0)
+            if c >= 48 && c <= 57 { return w }
+        }
+        i += 1
+    }
+    ""
+}
+
+fn budget_dir(root: str, format: str, catalog: bool) -> i64 with fs.Read {
+    if catalog {
+        if str.eq(format, "json") { println(budget.catalog_json()) }
+        else { println("gmodu budget catalog: " + str.from_i64(budget.all_budgets().len()) + " rules") }
+        return 0
+    }
+    let rep = budget_check.check_all(root)
+    var blockers: i64 = 0
+    var advisories: i64 = 0
+    var i: i64 = 0
+    while i < rep.findings.len() {
+        if str.eq(rep.findings[i].severity, diagnostics.SEVERITY_BLOCKER) { blockers += 1 }
+        else { advisories += 1 }
+        i += 1
+    }
+    if str.eq(format, "json") {
+        println(budget_check.report_json(rep))
+    } else {
+        println("gmodu budget: " + str.from_i64(budget.all_budgets().len()) +
+            " rules, " + str.from_i64(rep.files) + " files, " +
+            str.from_i64(blockers) + " blockers, " + str.from_i64(advisories) + " advisories")
+        if rep.findings.len() > 0 { println(budget_check.report_text(rep, 40)) }
+    }
+    if blockers > 0 { return 1 }
+    0
+}
+
+fn patterns_dir(root: str, format: str, catalog: bool) -> i64 with fs.Read {
+    if catalog {
+        if str.eq(format, "json") { println(patterns.catalog_json()) }
+        else { println("gmodu patterns catalog: " + str.from_i64(patterns.all_patterns().len()) + " patterns") }
+        return 0
+    }
+    let diags = patterns.check_all(root)
+    var blockers: i64 = 0
+    var i: i64 = 0
+    while i < diags.len() {
+        if str.eq(diags[i].severity, diagnostics.SEVERITY_BLOCKER) { blockers += 1 }
+        i += 1
+    }
+    if str.eq(format, "json") {
+        println(patterns.report_json(diags))
+    } else {
+        println("gmodu patterns: " + str.from_i64(patterns.all_patterns().len()) +
+            " patterns, " + str.from_i64(diags.len()) + " findings")
+        if diags.len() > 0 { println(diagnostics.report_text(diags, 40)) }
+    }
+    if blockers > 0 { return 1 }
+    0
+}
+
+fn contract_hash_cmd(target: str, expected: str, format: str) -> i64 with fs.Read {
+    let d = contract_hash.compute(target, grace_version(), expected)
+    if str.eq(format, "json") { println(contract_hash.to_json(d)) }
+    else { println(contract_hash.report_text(d)) }
+    if d.compatible { return 0 }
+    1
+}
+
 fn main() -> i64 with fs.Read + fs.Write {
     var cmd = Cli.new("gmodu", GMODU_VERSION, "Grace modular monolith & fail-closed AI framework")
     cmd.opt("name", "n", "app", "Application name for scaffold")
@@ -686,6 +771,8 @@ fn main() -> i64 with fs.Read + fs.Write {
     cmd.opt("format", "f", "text", "Output format (json|compact|text)")
     cmd.opt("module", "m", "", "Module name for context command")
     cmd.opt("changed", "c", "", "Comma-separated changed file paths for verify")
+    cmd.opt("expect", "e", "", "Expected contract digest for contract-hash")
+    cmd.flag("catalog", "l", "Print rule/budget/pattern catalog")
     cmd.flag("json", "j", "Emit JSON CI report")
     let _ = cmd.parse()
     if cmd.wants_help() {
@@ -709,6 +796,8 @@ fn main() -> i64 with fs.Read + fs.Write {
         let a = audit_rules_dir(target)
         let r = race_governance_dir(target)
         let c = contract_check_dir(target)
+        let b = budget_dir(target, "text", false)
+        let p = patterns_dir(target, "text", false)
         var rep = ci_report.new()
         rep.add("doctor", d == 0, "layer import boundary")
         rep.add("harden", h == 0, "dynamic SQL / secrets / FFI")
@@ -718,6 +807,8 @@ fn main() -> i64 with fs.Read + fs.Write {
         rep.add("audit-rules", a == 0, "b32/b33/b34/b35 audit rules")
         rep.add("race", r == 0, "latest Grace race-freedom governance")
         rep.add("contract-annotations", c == 0, "declarative invariant annotations")
+        rep.add("resource-budget", b == 0, "bounded resources and timeout gates")
+        rep.add("golden-patterns", p == 0, "incident-derived golden/anti-pattern rules")
         let final_rep = rep.finalize()
         if cmd.has("json") {
             println(ci_report.to_json(final_rep))
@@ -776,6 +867,15 @@ fn main() -> i64 with fs.Read + fs.Write {
     if str.eq(sub, "errors") { return errors_cmd(cmd.get("format")) }
     if str.eq(sub, "verify") {
         return verify_entry(target, cmd.get("changed"), grace_bin_path(), cmd.get("format"))
+    }
+    if str.eq(sub, "budget") {
+        return budget_dir(target, cmd.get("format"), cmd.has("catalog"))
+    }
+    if str.eq(sub, "patterns") {
+        return patterns_dir(target, cmd.get("format"), cmd.has("catalog"))
+    }
+    if str.eq(sub, "contract-hash") {
+        return contract_hash_cmd(target, cmd.get("expect"), cmd.get("format"))
     }
     if str.eq(sub, "explain-rule") {
         let arg = if cmd.pos_count() > 1 { cmd.pos(1) } else { "" }

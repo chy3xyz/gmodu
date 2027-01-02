@@ -68,6 +68,17 @@ $GRACE_BIN run src/cli/gmodu.grace -- errors --format json
 # Targeted verification & machine-readable diagnostics for AI self-repair (<= 5s)
 $GRACE_BIN run src/cli/gmodu.grace -- verify . --changed src/data/sqlx.grace --format json
 
+# Unified resource budget catalog / static budget scan (9th CI gate)
+$GRACE_BIN run src/cli/gmodu.grace -- budget --catalog --format json
+$GRACE_BIN run src/cli/gmodu.grace -- budget .
+
+# Incident-derived golden templates and anti-pattern rules (10th CI gate)
+$GRACE_BIN run src/cli/gmodu.grace -- patterns --catalog --format json
+$GRACE_BIN run src/cli/gmodu.grace -- patterns .
+
+# Contract version digest lock (prevents AI from using outdated APIs)
+$GRACE_BIN run src/cli/gmodu.grace -- contract-hash . --expect 'v1:6:544:148:46:103:0.8.0:0.5.7'
+
 # Rule catalog and explanation for a single rule
 $GRACE_BIN run src/cli/gmodu.grace -- explain-rule --list
 $GRACE_BIN run src/cli/gmodu.grace -- explain-rule b32
@@ -140,6 +151,13 @@ core  <-  { api, data, runtime }  <-  ai  <-  cli / examples
 | Unified error-code catalog | `core.error_codes` | Implemented (103 unique codes, HTTP status / redaction / AI fix hint, fail-closed lookup) |
 | Machine-readable diagnostics & targeted verify | `cli.diagnostics` + `cli.verify_cmd` | Implemented (`file:line:rule:fix_hint:good_example`, redacted compiler stderr parse, targeted check/test by changed files) |
 | Declarative invariant annotations | `core.contract_annotations` + `cli.contract_check` | Implemented (`@tenant_required`, `@allowlist_ident`, `@bounded`, `@redact`, `@idempotent`, `@fail_closed`; 8th CI gate) |
+| Unified resource budget gate | `core.budget` + `cli.budget_check` | Implemented (23 budget rules, unbounded loop/growth, missing TCP timeout, limit exceeded; 9th CI gate) |
+| Golden templates & incident anti-patterns | `cli.patterns` | Implemented (10 P-01..P-10 patterns, 5 blocker scanners incl. missing `take` and `fn(T)` take-callback; 10th CI gate) |
+| Contract version digest lock | `cli.contract_hash` | Implemented (deterministic digest locking module counts, routes, error codes, package & Grace versions) |
+
+## AI-First P1 — 性能、事故前移与版本锁定
+
+`docs/AI_FIRST_P1.md` 把三类风险变成门禁：23 项统一预算（`gmodu budget`，9th gate）、10 条黄金/反例模板与 5 条事故反模式扫描（`gmodu patterns`，10th gate）、生成前契约版本哈希（`gmodu contract-hash`，实测 `v1:6:544:148:46:103:0.8.0:0.5.7`）。当前 `gmodu ci` 共 10 道门禁全绿。
 
 ## AI-First P0 — 1–2 遍生成即达标
 

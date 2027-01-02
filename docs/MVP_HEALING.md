@@ -2,7 +2,7 @@
 
 > 目标：以 `healing`（个人成长 / 心灵疗愈）为首个 Industry Pack，验证 gmodu 承接 heyhai 类「长期合约 + AI 获客」系统的可行边界。
 > 蓝本：`/Users/nx3/ws_chy3/heyhai`（1,237 `.zig` / 245,684 行、26 模块域、468 迁移、186 表、约 391 路由）。
-> 本 MVP 不做全量替换：锁定**单节点、单行业包、18 张业务表、32 条路由**，优先验证框架层 P0 与六原语闭环。
+> 本 MVP 不做全量替换：锁定**单节点、单行业包、20 张业务表、32 条路由**，优先验证框架层 P0 与六原语闭环。
 
 ## 1. MVP 范围与边界
 
@@ -14,7 +14,7 @@
 | 六原语 | Contract / Entitlement / Billing / Journey / Fulfillment / Attribution&Split | 仅保留 healing 必需字段，不做保险双轨佣金 |
 | 部署 | 单进程 `workers(1)`，本地 PostgreSQL 18 | 不做多副本 fanout、不做 AWS/Terraform |
 
-## 2. 迁移清单（18 张表，`examples/healing_mvp/schema.sql`）
+## 2. 迁移清单（20 张表，`examples/healing_mvp/schema.sql`）
 
 | 序 | 表 | 原语/职责 | 关键约束 |
 |---|---|---|---|
@@ -59,7 +59,7 @@
 | **P0-2** | 多 app scope 路由分组 + 权限字/模块开关门禁 | `src/api/app_scope.grace`、`tests/api_app_scope_tests.grace` | 2 文件 / 450–650 行 / 6–9 用例 / 1–2h | 独立 |
 | **P0-3** | Industry Pack Manifest 解析、precheck/install | `src/core/industry_pack.grace`、`tests/core_industry_pack_tests.grace`、`examples/healing_mvp/pack_healing.json` | 3 文件 / 550–800 行 / 6–10 用例 / 1–2h | 独立 |
 | **P0-4** | LLM HTTP/SSE 客户端 + Fail-Closed Guard 接线 | `src/ai/llm_client.grace`、`tests/ai_llm_client_tests.grace` | 2 文件 / 350–550 行 / 4–7 用例 / 1–1.5h | 独立 |
-| **P1** | 六原语业务模块、32 条路由、18 张迁移、Outbox 编排 | `examples/healing_mvp/*` | 12–18 文件 / 2,500–4,000 行 / 1–2 周 | P0 后 |
+| **P1** | 六原语业务模块、32 条路由、20 张迁移、Outbox 编排 | `examples/healing_mvp/*` | 12–18 文件 / 2,500–4,000 行 / 1–2 周 | P0 后 |
 | **P2** | WS 线协议与多副本 fanout、RAG/知识库、cron/SOP | 扩展既有 `api.ws_hub`、`runtime.worker` | 2–3 周 | P1 后 |
 | **P3** | 解除 `workers(1)`、MySQL/多数据库、云 KMS/HSM、多端前端 | 框架级重构 | 1.0 之后 | 路线图外 |
 

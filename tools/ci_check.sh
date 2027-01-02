@@ -59,6 +59,8 @@ echo "== gmodu ci --json contract =="
 ci_json=$("$GRACE_BIN" run --checked-arith src/cli/gmodu.grace -- ci . --json | tail -1)
 printf '%s\n' "$ci_json" | grep -q '"ok":true'
 printf '%s\n' "$ci_json" | grep -q '"name":"contract-annotations","ok":true'
+printf '%s\n' "$ci_json" | grep -q '"name":"resource-budget","ok":true'
+printf '%s\n' "$ci_json" | grep -q '"name":"golden-patterns","ok":true'
 
 echo "== gmodu ai-bundle contract completeness =="
 bundle_json=$("$GRACE_BIN" run --checked-arith src/cli/gmodu.grace -- ai-bundle . --format json)
@@ -75,6 +77,19 @@ echo "== gmodu verify targeted diagnostics loop =="
 "$GRACE_BIN" run --checked-arith src/cli/gmodu.grace -- verify . --changed \
   src/cli/ai_bundle.grace,src/core/error_codes.grace,src/cli/diagnostics.grace,src/cli/contract_check.grace \
   --format json | tail -1 | grep -q '"ok":true'
+
+echo "== gmodu budget catalog and resource scan =="
+"$GRACE_BIN" run --checked-arith src/cli/gmodu.grace -- budget --catalog --format json | grep -q '"STATIC_SLOTS"'
+"$GRACE_BIN" run --checked-arith src/cli/gmodu.grace -- budget . --format json | grep -q '"blockers":0'
+
+echo "== gmodu patterns catalog and anti-pattern scan =="
+patterns_json=$("$GRACE_BIN" run --checked-arith src/cli/gmodu.grace -- patterns --catalog --format json)
+printf '%s\n' "$patterns_json" | grep -q '"P-01"'
+printf '%s\n' "$patterns_json" | grep -q '07afa74'
+"$GRACE_BIN" run --checked-arith src/cli/gmodu.grace -- patterns . --format json | grep -q '^\[\]'
+
+echo "== gmodu contract-hash version lock =="
+"$GRACE_BIN" run --checked-arith src/cli/gmodu.grace -- contract-hash . --format json | grep -q '"compatible":true'
 
 echo "== shop_api end-to-end HTTP self-test (--checked-arith) =="
 "$GRACE_BIN" run --checked-arith examples/shop_api.grace -- --self-test
