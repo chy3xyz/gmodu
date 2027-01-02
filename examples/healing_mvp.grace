@@ -1,11 +1,13 @@
-// examples/healing_mvp.grace — healing Industry Pack single-pack MVP (P0 + P2 gates).
+// examples/healing_mvp.grace — healing Industry Pack single-pack MVP (P0 + P2 + P2.5).
 //
 // Wires the four P0 modules into one runnable, self-checking, PostgreSQL-ready
 // example: api.app_scope (32 routes), core.industry_pack (manifest precheck),
 // data.sqlx (tenant-bound pagination), ai.llm_client (fail-closed guard), plus
 // the existing api.router.Router HTTP preflight/serve gate. --self-test also
-// exercises the four lightweight P2 framework gates: runtime.cron, data.rag,
-// api.ws_protocol and ai.external_adapter. No new global slots (static 26).
+// exercises the four P2 framework gates: runtime.cron, data.rag,
+// api.ws_protocol and ai.external_adapter, and the four P2.5 business-loop gates:
+// core.life_primitives, api.ws_binary, ai.adapter_executor and
+// runtime.fanout_driver. No new global slots (static 26).
 //
 //   grace check examples/healing_mvp.grace
 //   grace run --checked-arith examples/healing_mvp.grace -- --self-test
@@ -21,6 +23,7 @@ use std.fs
 use std.cli.{Cli}
 use std.http
 use std.http.{HttpServer, Request, Response}
+use std.net.{TcpListener, TcpStream}
 use std.postgres.{PgConn}
 use std.json.{JsonDoc, validate as json_valid}
 use core.industry_pack
@@ -39,6 +42,10 @@ use runtime.guardrails
 use runtime.cron
 use data.rag
 use api.ws_protocol
+use core.life_primitives
+use api.ws_binary
+use ai.adapter_executor
+use runtime.fanout_driver
 
 const SELFTEST_SECRET: str = "gmodu-healing-mvp-selftest-secret"
 const MANIFEST_PATH: str = "examples/healing_mvp/pack_healing.json"
@@ -472,6 +479,175 @@ fn p2_adapter_check() -> i64 {
     0
 }
 
+/// P2.5-1: six-primitives state machine and fail-closed invariants.
+fn p25_life_check() -> i64 {
+    var c = life_primitives.ContractState {
+        id: "contract_t1", tenant: "t1", status: life_primitives.CONTRACT_DRAFT,
+        revision: 0, findings: StrVec.new(),
+    }
+    c = life_primitives.transition_contract(mut c, life_primitives.CONTRACT_PENDING_SIGN)
+    assert str.eq(c.status, life_primitives.CONTRACT_PENDING_SIGN) && c.revision == 1
+    c = life_primitives.transition_contract(mut c, life_primitives.CONTRACT_ACTIVE)
+    assert str.eq(c.status, life_primitives.CONTRACT_ACTIVE) && c.revision == 2
+    c = life_primitives.transition_contract(mut c, life_primitives.CONTRACT_DRAFT)
+    assert str.eq(c.status, life_primitives.CONTRACT_ACTIVE) && c.findings.len() == 1
+    let crep = life_primitives.report_json(c)
+    assert json_valid(crep) && str.contains(crep, "\"findings_count\":1")
+        && str.contains(crep, life_primitives.ERR_INVALID_TRANSITION)
+
+    var e = life_primitives.EntitlementState {
+        id: "ent_t1", tenant: "t1", total_units: 10, used_units: 0,
+        reset_cycle: life_primitives.RESET_MONTHLY, findings: StrVec.new(),
+    }
+    e = life_primitives.consume_entitlement(mut e, 4)
+    assert e.used_units == 4 && e.findings.len() == 0
+    e = life_primitives.consume_entitlement(mut e, 7)
+    assert e.used_units == 4 && e.findings.len() == 1
+
+    var b = life_primitives.BillingState {
+        id: "bill_t1", tenant: "t1", amount_cents: 9900,
+        status: life_primitives.BILLING_DUE, due_at: 1700000000, findings: StrVec.new(),
+    }
+    b = life_primitives.mark_billing(mut b, life_primitives.BILLING_PAID, 1700000100)
+    assert str.eq(b.status, life_primitives.BILLING_PAID) && b.findings.len() == 0
+
+    var j = life_primitives.JourneyState {
+        id: "jour_t1", tenant: "t1", stage: life_primitives.STAGE_INTAKE,
+        sop_step: 0, findings: StrVec.new(),
+    }
+    j = life_primitives.advance_journey(mut j, life_primitives.STAGE_ASSESSMENT)
+    assert str.eq(j.stage, life_primitives.STAGE_ASSESSMENT) && j.sop_step == 1
+
+    var f = life_primitives.FulfillmentState {
+        id: "ful_t1", tenant: "t1", event_type: "", evidence_json: "",
+        crisis_flag: false, findings: StrVec.new(),
+    }
+    f = life_primitives.record_fulfillment(mut f, life_primitives.EVENT_CRISIS,
+        "{\"severity\":\"high\"}", true)
+    assert f.crisis_flag && f.findings.len() == 0
+    var fbad = life_primitives.FulfillmentState {
+        id: "ful_bad", tenant: "t1", event_type: "", evidence_json: "",
+        crisis_flag: false, findings: StrVec.new(),
+    }
+    fbad = life_primitives.record_fulfillment(mut fbad, life_primitives.EVENT_CRISIS, "", true)
+    assert fbad.findings.len() == 1
+
+    var a = life_primitives.AttributionState {
+        id: "attr_t1", tenant: "t1", legs: Vec[life_primitives.SplitLeg].new(),
+        findings: StrVec.new(),
+    }
+    a = life_primitives.add_split_leg(mut a, life_primitives.SplitLeg {
+        beneficiary_id: "coach_1", rate_bps: 6000,
+    })
+    a = life_primitives.add_split_leg(mut a, life_primitives.SplitLeg {
+        beneficiary_id: "coach_1", rate_bps: 1000,
+    })
+    assert a.legs.len() == 1 && a.findings.len() == 1
+    0
+}
+
+/// P2.5-2: binary frame round-trip with ws_protocol envelope and CRC fail-closed.
+fn p25_ws_binary_check() -> i64 {
+    let f0 = ws_binary.envelope_to_frame(p2_ws_env())
+    assert f0.findings.len() == 0 && f0.kind == ws_binary.FRAME_ENVELOPE
+    let wire = ws_binary.encode_frame(f0)
+    assert wire.len() > 8 && wire.len() <= ws_binary.MAX_FRAME_LEN
+    let back = ws_binary.decode_frame(wire)
+    assert back.findings.len() == 0 && back.seq == 7 && str.eq(back.room, "healing:t1")
+    let env_back = ws_protocol.decode_envelope(ws_protocol.encode_envelope(
+        ws_binary.frame_to_envelope(back)))
+    assert str.eq(env_back.v, "1") && str.eq(env_back.payload, "{\"step\":\"breathe\"}")
+
+    var corrupt = Vec[u8].new()
+    for i in 0..wire.len() { corrupt.push(wire[i]) }
+    corrupt[corrupt.len() - 1] = ((corrupt[corrupt.len() - 1] as i64) ^ 1) as u8
+    let bad = ws_binary.decode_frame(corrupt)
+    assert bad.kind == 0 && bad.findings.len() > 0
+    assert str.contains(bad.findings.get(0), "ws_binary_")
+
+    let brep = ws_binary.report_json(ws_binary.decode_frame(wire))
+    assert json_valid(brep) && !str.contains(brep, "breathe")
+    0
+}
+
+/// P2.5-3: real HTTP/1.1 execution against a local loopback listener only.
+fn p25_executor_check() -> i64 with net.Tcp {
+    var ln = TcpListener.bind("127.0.0.1", 0)
+    var client = TcpStream.connect("127.0.0.1", ln.port)
+    var peer = ln.accept()
+    let body = "{\"ok\":true,\"note\":\"adapter-response-secret\"}"
+    let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " +
+        str.from_i64(str.len(body)) + "\r\nConnection: close\r\n\r\n" + body
+    assert peer.write_all(Bytes.from_str(resp))
+
+    var hosts = StrVec.new()
+    hosts.push("127.0.0.1")
+    let policy = adapter_executor.ExecPolicy {
+        timeout_ms: 500, max_attempts: 1,
+        allowed_hosts: hosts, allow_insecure_http: true,
+    }
+    let plan = external_adapter.AdapterPlan {
+        ok: true, method: "POST", path: "/v1/healing/sop",
+        target: "stripe://127.0.0.1:" + str.from_i64(ln.port),
+        headers_json: "{\"Content-Type\":\"application/json\",\"Authorization\":\"Bearer sk-test-SECRET\"}",
+        body: "{\"tenant\":1}", code: "",
+    }
+    let res = adapter_executor.execute_plan(mut client, take plan, policy)
+    assert res.ok && res.status == 200 && res.attempts == 1
+    let rep = adapter_executor.report_json(res)
+    assert json_valid(rep)
+    assert !str.contains(rep, "adapter-response-secret") && !str.contains(rep, "sk-test-SECRET")
+
+    var dead = TcpStream.from_fd(-1)
+    var strict_hosts = StrVec.new()
+    strict_hosts.push("127.0.0.1")
+    let strict = adapter_executor.ExecPolicy {
+        timeout_ms: 500, max_attempts: 1,
+        allowed_hosts: strict_hosts, allow_insecure_http: false,
+    }
+    let bad_plan = external_adapter.AdapterPlan {
+        ok: false, method: "POST", path: "/v1/healing/sop",
+        target: "stripe://api.stripe.com", headers_json: "{}", body: "", code: "invalid",
+    }
+    let rejected = adapter_executor.execute_plan(mut dead, take bad_plan, strict)
+    assert !rejected.ok && str.eq(rejected.code, adapter_executor.ERR_PLAN) && rejected.attempts == 0
+    peer.close()
+    client.close()
+    ln.close()
+    0
+}
+
+/// P2.5-4: tenant/room-exact fanout with idempotency and bounded payload.
+fn p25_fanout_check() -> i64 {
+    var st = fanout_driver.FanoutState {
+        subs: Vec[fanout_driver.Subscription].new(), seen_ids: StrVec.new(),
+        deliveries: Vec[fanout_driver.Delivery].new(), findings: StrVec.new(), dropped: 0,
+    }
+    st = fanout_driver.add_sub(mut st, fanout_driver.Subscription {
+        tenant: "t1", room: "healing:t1", peer_id: "peer_a",
+    })
+    st = fanout_driver.add_sub(mut st, fanout_driver.Subscription {
+        tenant: "t2", room: "healing:t2", peer_id: "peer_b",
+    })
+    assert st.subs.len() == 2 && st.findings.len() == 0
+
+    st = fanout_driver.dispatch(mut st, "ev_1", "t1", "healing:t1", "{\"step\":\"breathe\"}", 1)
+    assert st.deliveries.len() == 1 && str.eq(st.deliveries[0].peer_id, "peer_a") && st.dropped == 0
+    st = fanout_driver.dispatch(mut st, "ev_1", "t1", "healing:t1", "{\"step\":\"breathe\"}", 1)
+    assert st.deliveries.len() == 1 && st.dropped == 1
+    st = fanout_driver.dispatch(mut st, "ev_2", "t2", "healing:t1", "{\"step\":\"breathe\"}", 2)
+    assert st.deliveries.len() == 1 && st.dropped == 1
+    st = fanout_driver.dispatch(mut st, "ev_3", "t1", "healing:t1",
+        str.repeat("x", fanout_driver.MAX_PAYLOAD + 1), 3)
+    assert st.deliveries.len() == 1 && st.dropped == 2
+
+    let rep = fanout_driver.report_json(st)
+    assert json_valid(rep) && !str.contains(rep, "breathe")
+    st = fanout_driver.remove_sub(mut st, "peer_a")
+    assert st.subs.len() == 1
+    0
+}
+
 fn build_routes(t: ScopeTable) -> Vec[RouteSpec] {
     var routes = Vec[RouteSpec].new()
     var i: i64 = 0
@@ -562,6 +738,41 @@ fn pg_check(take dsn: str) -> i64 with net.Tcp {
     let bad_col = sqlx.build_page(take clone_spec(spec), "tenant_id;DROP", "1")
     assert str.len(bad_col.sql) == 0 && bad_col.rows.len() == 0
 
+    // P2.5: six-primitives state strings under tenant isolation + atomic rollback.
+    let _ = conn.exec(sql"DROP TABLE IF EXISTS gmodu_healing_life_test")
+    assert conn.exec(sql"CREATE TABLE gmodu_healing_life_test (id BIGINT, tenant_id BIGINT NOT NULL, status TEXT)")
+
+    var c = life_primitives.ContractState {
+        id: "lc_t1", tenant: "1", status: life_primitives.CONTRACT_DRAFT,
+        revision: 0, findings: StrVec.new(),
+    }
+    c = life_primitives.transition_contract(mut c, life_primitives.CONTRACT_PENDING_SIGN)
+    c = life_primitives.transition_contract(mut c, life_primitives.CONTRACT_ACTIVE)
+    assert str.eq(c.status, life_primitives.CONTRACT_ACTIVE) && c.findings.len() == 0
+
+    var ins_lc = conn.prepare(sql"INSERT INTO gmodu_healing_life_test (id, tenant_id, status) VALUES ($1, $2, $3)")
+    assert ins_lc.is_valid()
+    assert conn.begin()
+    let _ = ins_lc.bind_i64(1, 1).bind_i64(2, 1).bind_str(3, c.status).exec()
+    assert ins_lc.ok()
+    assert conn.rollback()
+    assert conn.query_i64(sql"SELECT count(*) FROM gmodu_healing_life_test") == 0
+
+    assert conn.begin()
+    let _ = ins_lc.reset().bind_i64(1, 2).bind_i64(2, 1).bind_str(3, c.status).exec()
+    assert ins_lc.ok()
+    let _ = ins_lc.reset().bind_i64(1, 3).bind_i64(2, 2).bind_str(3, life_primitives.CONTRACT_DRAFT).exec()
+    assert ins_lc.ok()
+    assert conn.commit()
+    assert conn.query_i64(sql"SELECT count(*) FROM gmodu_healing_life_test WHERE tenant_id = 1") == 1
+    assert conn.query_i64(sql"SELECT count(*) FROM gmodu_healing_life_test WHERE tenant_id = 2") == 1
+    var scoped_lc = conn.prepare(sql"SELECT status FROM gmodu_healing_life_test WHERE tenant_id = $1 AND id = $2")
+    assert scoped_lc.is_valid()
+    let rows_lc = scoped_lc.bind_i64(1, 1).bind_i64(2, 2).query()
+    assert scoped_lc.ok() && rows_lc.len() == 1
+        && rows_lc.str_eq(0, 0, life_primitives.CONTRACT_ACTIVE)
+    let _ = conn.exec(sql"DROP TABLE IF EXISTS gmodu_healing_life_test")
+
     let _ = conn.exec(sql"DROP TABLE IF EXISTS gmodu_healing_mvp_test")
     conn.close()
     0
@@ -590,6 +801,12 @@ fn main() -> i64 with fs.Read + net.Tcp {
     let _ = p2_ws_check()
     let _ = p2_adapter_check()
     println("gmodu healing-mvp P2 gates passed: cron/rag/ws-protocol/adapter")
+
+    let _ = p25_life_check()
+    let _ = p25_ws_binary_check()
+    let _ = p25_executor_check()
+    let _ = p25_fanout_check()
+    println("gmodu healing-mvp P2.5 gates passed: life-primitives/ws-binary/executor/fanout")
 
     let dsn = sys.env("GMODU_PG_DSN") ?? ""
     if cmd.has("pg") && str.len(dsn) > 0 {

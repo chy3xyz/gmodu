@@ -13,10 +13,12 @@ use std.thread
 use std.ws.{connect as ws_connect, WsConn as StdWsConn}
 use std.cli.{Cli}
 use std.json.{JsonBuilder}
+use std.sync.{Shared, Channel}
 use std.postgres.{PgConn}
 use core.module.{ModuleGraph, ModuleSpec}
 use api.ws
 use api.ws_hub
+use api.ws_hub.{WsServeStats}
 use runtime.guardrails
 use api.jwt
 use data.pg_store
@@ -24,24 +26,12 @@ use data.pg_migrate
 use data.pg_repository
 use data.pg_events
 
-static mut g_hub: ws_hub.WsHub = 0
-static mut g_stats: ws_hub.WsServeStats = 0
-static mut g_port: i64 = 0
-static mut g_secret: str = ""
-static mut g_now: i64 = 0
-
 fn build_graph() -> ModuleGraph {
     var g = ModuleGraph.new()
     g.add(ModuleSpec.new("core", "module graph and problem details"))
     g.add(ModuleSpec.new("data", "PostgreSQL store, repository, migrations, LISTEN/NOTIFY").depends("core"))
     g.add(ModuleSpec.new("api", "WebSocket upgrade, JWT auth, session hub").depends("core").depends("data"))
     g
-}
-
-fn server_thread() -> i64 with net.Tcp {
-    let cfg = ws.config(2000, 8, 65536, true)
-    g_stats = ws_hub.serve_bounded("127.0.0.1", g_port, cfg, g_secret, "im", 2, g_now, g_hub)
-    0
 }
 
 fn wait_connect(url: str) -> StdWsConn with net.Tcp {
@@ -58,15 +48,22 @@ fn wait_connect(url: str) -> StdWsConn with net.Tcp {
 fn ws_loopback_check() -> i64 with net.Tcp {
     let secret = "gmodu-pg-ws-matrix-secret-0123456789"
     let now: i64 = time.unix_sec()
-    g_secret = secret
-    g_now = now
-    g_port = 18731
-    g_hub = ws_hub.hub_new(8)
+    let port: i64 = 18731
+    var hub = ws_hub.hub_new(8)
 
     let tok = jwt.sign(secret, "u-im-1", "t-im-1", "member", "", "im", 120, now)
-    let url = "ws://127.0.0.1:" + str.from_i64(g_port) + "/ws?v=3&token=" + tok
+    let url = "ws://127.0.0.1:" + str.from_i64(port) + "/ws?v=3&token=" + tok
+    let bad_url = "ws://127.0.0.1:" + str.from_i64(port) + "/ws?v=3"
 
-    var worker = thread.spawn(server_thread)
+    // Ownership-moving closure + Shared[Channel] avoids any cross-thread static mut.
+    let results = Shared.new(Channel[WsServeStats].new(1))
+    let out = results.clone()
+    var worker = thread.spawn(move || {
+        let cfg = ws.config(2000, 8, 65536, true)
+        let stats = ws_hub.serve_bounded("127.0.0.1", port, cfg, secret, "im", 2, now, take hub)
+        let _ = out.get().send(stats)
+        0
+    })
     assert worker.is_valid()
 
     // Authenticated JSON text frame -> ack; broadcast op -> fanout counter.
@@ -88,17 +85,17 @@ fn ws_loopback_check() -> i64 with net.Tcp {
     client.close()
 
     // Unauthenticated connection is rejected at HTTP upgrade.
-    let bad = wait_connect("ws://127.0.0.1:" + str.from_i64(g_port) + "/ws?v=3")
+    let bad = wait_connect(bad_url)
     assert !bad.is_open()
 
     assert worker.join() == 0
-    assert g_stats.ok
-    assert g_stats.served == 1 && g_stats.rejected == 1
-    assert g_stats.frames >= 3
-    assert g_hub.broadcasts == 0
-    assert ws_hub.hub_size(g_hub) == 0
-    println("gmodu WS loopback check passed: served=" + str.from_i64(g_stats.served) +
-        " rejected=" + str.from_i64(g_stats.rejected) + " frames=" + str.from_i64(g_stats.frames))
+    let fallback = WsServeStats { served: 0, rejected: 0, frames: 0, ok: false }
+    let stats = results.get().recv_or(fallback)
+    assert stats.ok
+    assert stats.served == 1 && stats.rejected == 1
+    assert stats.frames >= 3
+    println("gmodu WS loopback check passed: served=" + str.from_i64(stats.served) +
+        " rejected=" + str.from_i64(stats.rejected) + " frames=" + str.from_i64(stats.frames))
     0
 }
 

@@ -325,3 +325,130 @@ pub fn report_json(take plan: AdapterPlan) -> str
 - 4 个模块全部交付并通过离线单元测试（8 + 8 + 9 + 9 = 34 用例），0 新增 `static mut`（静态槽位保持 26）；已接入 `examples/healing_mvp.grace --self-test`（602 行），离线与本地 PostgreSQL 18.7 联调通过。
 - `api.ws_protocol.MAX_ENVELOPE = 8192`，而 `data.pg_events.publish` 通道载荷上限为 8000 字节；调用方通过 `pg_events` 做跨副本 fanout 时须把 envelope 限制在 8000 字节内。
 - `ai.external_adapter` 只产出签名/请求计划，不发起网络 I/O；`sftp_fin` 以 `unsupported_transport` fail-closed。AWS SigV4 的 `Credential=` 使用固定非密钥标签 `AWS_CREDENTIAL_LABEL="GMODU"`（接口未传 `access_key_id`）。
+
+## 9. P2.5 业务闭环与线协议/执行器分级改造与共享契约
+
+P2 交付的是「框架门禁」，尚缺四项把门禁接到实际业务的能力：六原语业务状态机、WS 二进制线协议、外部集成真实 HTTP 执行、跨副本 fanout 投递状态机。P2.5 按四个独立分片并行实施，全部离线可验证、fail-closed，**禁止新增 `static mut`**（静态槽位保持 26），**禁止修改 `src/cli/*`、`src/runtime/guardrails.grace`、`tools/ci_check.sh`、`README.md`、`docs/*`、`examples/*`**（由集成方统一接线）。
+
+| 级别 | 模块 | 文件所有权 | 估算规模 |
+|---|---|---|---|
+| P2.5-1 | 六原语业务状态机与不变量 | `src/core/life_primitives.grace`、`tests/core_life_primitives_tests.grace` | 2 文件 / 450–650 行 / 8–12 用例 |
+| P2.5-2 | WS 二进制帧编解码（protobuf-like / GOB-lite 子集） | `src/api/ws_binary.grace`、`tests/api_ws_binary_tests.grace` | 2 文件 / 300–450 行 / 8–10 用例 |
+| P2.5-3 | 外部适配器 HTTP 执行器 | `src/ai/adapter_executor.grace`、`tests/ai_adapter_executor_tests.grace` | 2 文件 / 300–450 行 / 6–9 用例 |
+| P2.5-4 | 跨副本 fanout 投递状态机 | `src/runtime/fanout_driver.grace`、`tests/runtime_fanout_driver_tests.grace` | 2 文件 / 300–450 行 / 7–10 用例 |
+
+### 9.1 `src/core/life_primitives.grace`（P2.5-1）
+
+```grace
+pub const CONTRACT_DRAFT: str = "draft"
+pub const CONTRACT_PENDING_SIGN: str = "pending_sign"
+pub const CONTRACT_ACTIVE: str = "active"
+pub const CONTRACT_RENEWING: str = "renewing"
+pub const CONTRACT_EXPIRED: str = "expired"
+
+pub struct ContractState { pub id: str, pub tenant: str, pub status: str,
+    pub revision: i64, pub findings: StrVec }
+pub struct EntitlementState { pub id: str, pub tenant: str, pub total_units: i64,
+    pub used_units: i64, pub reset_cycle: str, pub findings: StrVec }
+pub struct BillingState { pub id: str, pub tenant: str, pub amount_cents: i64,
+    pub status: str, pub due_at: i64, pub findings: StrVec }
+pub struct JourneyState { pub id: str, pub tenant: str, pub stage: str,
+    pub sop_step: i64, pub findings: StrVec }
+pub struct FulfillmentState { pub id: str, pub tenant: str, pub event_type: str,
+    pub evidence_json: str, pub crisis_flag: bool, pub findings: StrVec }
+pub struct SplitLeg { pub beneficiary_id: str, pub rate_bps: i64 }
+pub struct AttributionState { pub id: str, pub tenant: str, pub legs: Vec[SplitLeg],
+    pub findings: StrVec }
+
+pub fn valid_tenant(tenant: str) -> bool
+pub fn transition_contract(mut st: ContractState, take next: str) -> ContractState
+pub fn consume_entitlement(mut st: EntitlementState, units: i64) -> EntitlementState
+pub fn mark_billing(mut st: BillingState, take next: str, now_sec: i64) -> BillingState
+pub fn advance_journey(mut st: JourneyState, take next: str) -> JourneyState
+pub fn record_fulfillment(mut st: FulfillmentState, take event_type: str, take evidence: str, crisis_flag: bool) -> FulfillmentState
+pub fn add_split_leg(mut st: AttributionState, take leg: SplitLeg) -> AttributionState
+pub fn report_json(take st: ContractState) -> str
+```
+- `core` 层只 import `std.*`；纯值，无 `static mut`，无 SQL。
+- 任何非法 tenant、非法状态迁移、超额扣减、重复受益人、`rate_bps` 合计超过 10000 或负数，一律记录 `fatal|...` finding 并保持状态不变（fail-closed），不抛异常。
+- `record_fulfillment` 对危机事件设 `crisis_flag=true` 并要求非空 `evidence_json`；`report_json` 不输出证据正文。
+
+### 9.2 `src/api/ws_binary.grace`（P2.5-2）
+
+```grace
+pub const MAGIC: i64 = 0x474D4455 // "GMDU"
+pub const VERSION: i64 = 1
+pub const FRAME_ENVELOPE: i64 = 1
+pub const FRAME_ACK: i64 = 2
+pub const MAX_FRAME_LEN: i64 = 8000
+
+pub struct BinaryFrame { pub kind: i64, pub seq: i64, pub tenant: str,
+    pub room: str, pub payload: str, pub findings: StrVec }
+
+pub fn encode_frame(take frame: BinaryFrame) -> Vec[u8]
+pub fn decode_frame(raw: Vec[u8]) -> BinaryFrame
+pub fn envelope_to_frame(take env: ws_protocol.WsEnvelope) -> BinaryFrame
+pub fn frame_to_envelope(take frame: BinaryFrame) -> ws_protocol.WsEnvelope
+pub fn report_json(take frame: BinaryFrame) -> str
+```
+- `api` 层只 import `core`、`api.*`、`std.*`；纯值，无 `static mut`，无 `net.Tcp`。
+- 这是显式标注的 **protobuf-like varint + GOB-lite 类型标签子集**，不冒充完整 protobuf/GOB 运行时；格式：magic(4B LE) + version(varint) + kind(varint) + seq(varint) + length-prefixed UTF-8 字段（tenant/room/payload）+ CRC32。
+- 任何 magic/version/kind/长度/UTF-8/CRC 错误或超 `MAX_FRAME_LEN` 都返回带 `fatal|ws_binary_*` finding 的空 frame（fail-closed）；编码端同样拒绝超限与非法字段。
+- `frame_to_envelope` 必须满足 `api.ws_protocol.decode_envelope` 的全部约束（v="1"、room 白名单、长度 <= MAX_ENVELOPE）。
+
+### 9.3 `src/ai/adapter_executor.grace`（P2.5-3）
+
+```grace
+pub const ERR_PLAN: str = "adapter_invalid_plan"
+pub const ERR_TARGET: str = "adapter_invalid_target"
+pub const ERR_IO: str = "adapter_io_error"
+pub const ERR_STATUS: str = "adapter_http_status"
+pub const ERR_TRUNCATED: str = "adapter_response_truncated"
+pub const MAX_RESPONSE_BYTES: i64 = 65536
+
+pub struct ExecResult { pub ok: bool, pub status: i64, pub body: str,
+    pub code: str, pub attempts: i64 }
+pub struct ExecPolicy { pub timeout_ms: i64, pub max_attempts: i64,
+    pub allowed_hosts: StrVec, pub allow_insecure_http: bool }
+
+pub fn valid_policy(policy: ExecPolicy) -> bool
+pub fn parse_target(target: str) -> str        // "" = invalid; otherwise "<host>:<port>"
+pub fn execute_plan(mut conn: net.TcpStream, take plan: external_adapter.AdapterPlan,
+    policy: ExecPolicy) -> ExecResult with net.Tcp
+pub fn report_json(take res: ExecResult) -> str
+```
+- `ai` 层可 import `core`/`data`/`runtime`/`ai.*`/`std.*`，不得 import `api`；无新增 `static mut`。
+- `execute_plan` 只接受 `plan.ok=true` 且 `parse_target` 合法、host 命中 `allowed_hosts` 的计划；重定向（3xx）一律拒绝；请求头只从 `plan.headers_json` 白名单透传，不拼接原始 secret。
+- 使用 `conn.set_timeout_ms(...)` 设置超时，最多 `max_attempts`（1..3）次；响应超过 `MAX_RESPONSE_BYTES` 返回 `ERR_TRUNCATED`，不读取后续数据；`report_json` 不泄露 body、secret 或 Authorization。
+
+### 9.4 `src/runtime/fanout_driver.grace`（P2.5-4）
+
+```grace
+pub const MAX_PAYLOAD: i64 = 8000   // 与 data.pg_events.publish 上限一致
+pub const MAX_SEEN: i64 = 256
+
+pub struct Subscription { pub tenant: str, pub room: str, pub peer_id: str }
+pub struct Delivery { pub peer_id: str, pub tenant: str, pub room: str,
+    pub payload: str, pub seq: i64 }
+pub struct FanoutState { pub subs: Vec[Subscription],
+    pub seen_ids: StrVec, pub deliveries: Vec[Delivery],
+    pub findings: StrVec, pub dropped: i64 }
+
+pub fn add_sub(mut st: FanoutState, take sub: Subscription) -> FanoutState
+pub fn remove_sub(mut st: FanoutState, take peer_id: str) -> FanoutState
+pub fn dispatch(mut st: FanoutState, take event_id: str, take tenant: str,
+    take room: str, take payload: str, seq: i64) -> FanoutState
+pub fn report_json(st: FanoutState) -> str
+```
+- `runtime` 层只 import `core` 与 `std.*`；纯值，无 `static mut`，不导 `api`/`data`。
+- `dispatch` 仅向 tenant+room 精确匹配的订阅者投递；`event_id` 重复或空、payload 超 `MAX_PAYLOAD`、非法 tenant/room 时 fail-closed（计入 `dropped` 或 finding），不回退广播；seen 窗口有界（超过 `MAX_SEEN` 时按 FIFO 淘汰最旧）。
+- `report_json` 输出订阅数、投递数、dropped、findings 计数，不输出 payload 正文。
+
+### 9.5 P2.5 落地状态与验收结果
+
+- **四个分片全部交付**：`core.life_primitives`（503 行 / 12 用例）、`api.ws_binary`（472 行 / 10 用例）、`ai.adapter_executor`（532 行 / 8 用例）、`runtime.fanout_driver`（278 行 / 9 用例），合计 39 个新增离线用例；0 新增 `static mut`（静态槽位保持 26）。
+- **接线完成**：`examples/healing_mvp.grace --self-test` 新增 `P2.5 gates passed: life-primitives/ws-binary/executor/fanout`；执行器以本地环回 TCP 验证真实 HTTP/1.1 请求与脱敏报告，不访问外网。
+- **PG 联调扩展**：`pg_check` 增加 `gmodu_healing_life_test` 表，验证六原语状态字符串在 `tenant_id=1/2` 下的事务原子回滚与提交后租户精确读取。
+- **全量验收**：`./tools/ci_check.sh` EXIT=0（46 测试文件 / 0 failed；doctor 74 文件 / harden 125 文件 / check-sql 79 文件 / audit-rules 77 文件均 0 findings）；本地 PostgreSQL 18.7 `--self-test --pg` 通过。
+- **上游编译器适配**：同期 Grace `2be0a9e` 引入 `static_mut_data_race` / `captured_mut_data_race` 与 `H2ServerReq` 新字段；`examples/pg_ws_matrix.grace` 改用 `move ||` + `Shared[Channel[WsServeStats]]` 消除 5 个跨线程 `static mut`，`tests/api_grpc_server_tests.grace` 补齐 `reject_status`/`end_stream`。
+- **边界**：`api.ws_binary` 是显式标注的 protobuf-like varint + GOB-lite 类型标签子集，非完整 protobuf/GOB；`ai.adapter_executor` 无 TLS 客户端，明文 HTTP 仅限 `127.0.0.1` 可信代理/自测；跨副本 fanout 仍由调用方把 `fanout_driver` 接到 `pg_events` 与 `ws_hub`。

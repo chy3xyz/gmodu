@@ -17,6 +17,8 @@ fn make_req(take method: str, take path: str, take hdrs: str, take body: Bytes, 
         headers_raw: hdrs,
         body: body,
         ok: ok,
+        reject_status: 0,
+        end_stream: true,
     }
 }
 

@@ -29,7 +29,7 @@ $GRACE_BIN run --checked-arith examples/pg_ws_matrix.grace -- --self-test
 GMODU_PG_DSN='postgres://nx3@127.0.0.1:5432/postgres?sslmode=disable' \
   $GRACE_BIN run --checked-arith examples/pg_ws_matrix.grace -- --self-test --pg
 
-# Healing single-Industry-Pack MVP (32 scope routes, manifest precheck, sqlx paging, LLM guard)
+# Healing single-Industry-Pack MVP (32 scope routes, six-primitives, manifest precheck, sqlx paging, LLM guard, WS binary, adapter HTTP, fanout)
 $GRACE_BIN run --checked-arith examples/healing_mvp.grace -- --self-test
 
 # ... plus live PostgreSQL tenant isolation check
@@ -91,7 +91,7 @@ core  <-  { api, data, runtime }  <-  ai  <-  cli / examples
 | `ModuleGraph` (missing/self/duplicate dependencies, `_allowed_dependencies_`, internal) | `core.module.ModuleGraph` + `Application.from_graph` | Implemented |
 | `ComptimeRouter` (route table / auth metadata / OpenAPI) | `api.route` + `api.router` + fail-closed preflight validation | Implemented (preflight gate, not Zig `inline for`) |
 | JWT + multi-portal RBAC + multi-tenancy | `api.jwt` + `api.rbac` (constant-time signature check, tenant claim validation) | Implemented |
-| HTTP/1.1 + HTTP/2 + TLS 1.3 + WS + SSE | `api.ws` + `api.ws_hub` + reuses `std.http` / `std.h2` / `std.tls` / `std.ws` / `std.sse` | WS upgrade (`?v=`/JWT) + session hub implemented; no SSE wrapper or protobuf/GOB codec |
+| HTTP/1.1 + HTTP/2 + TLS 1.3 + WS + SSE | `api.ws` + `api.ws_hub` + reuses `std.http` / `std.h2` / `std.tls` / `std.ws` / `std.sse` | WS upgrade (`?v=`/JWT) + session hub implemented; no SSE wrapper; `api.ws_binary` is a protobuf-like/GOB-lite subset, not a full protobuf/GOB runtime |
 | SQLx / ORM / Migration / Outbox | `std.sqlite` + `data.migrate` + `data.outbox`; `data.pg_store` / `pg_repository` / `pg_migrate` / `pg_events` | SQLite + PostgreSQL repository implemented (no unified driver trait, ORM or MySQL) |
 | PostgreSQL pool + LISTEN/NOTIFY fanout transport | `data.pg_store.PgPool` + `data.pg_events` | Implemented (fail-closed DSN, bounded acquire, whitelisted channels; single-process hub only) |
 | Redis RESP client | `data.redis` (GET/SET/DEL/INCR/PING + bounded Pipeline) | Implemented (RESP2 codec + TCP) |
@@ -114,6 +114,10 @@ core  <-  { api, data, runtime }  <-  ai  <-  cli / examples
 | Tenant-scoped knowledge index / RAG | `data.rag` | Implemented (UTF-8 safe chunking, tokenization, exact tenant filter, integer coverage scoring) |
 | WebSocket line protocol & fanout envelope | `api.ws_protocol` | Implemented (versioned JSON envelope, strict validation, compact cluster payload) |
 | External integration sign & request plan | `ai.external_adapter` | Implemented (AWS SigV4, HMAC webhook constant-time check, Stripe/WeChat plans, SFTP fail-closed; plan only, no network I/O) |
+| Six-primitive Life Contract state machines | `core.life_primitives` | Implemented (Contract/Entitlement/Billing/Journey/Fulfillment/Attribution fail-closed transitions and invariants) |
+| WS binary frame codec (protobuf-like / GOB-lite subset) | `api.ws_binary` | Implemented (varint + type-tag subset, IEEE CRC32, `ws_protocol` envelope interop, 8000-byte bound; not full protobuf/GOB) |
+| External adapter HTTP/1.1 executor | `ai.adapter_executor` | Implemented (allowlisted hosts, bounded timeout/response, 3xx rejection, redacted report; loopback/trusted-proxy only, no TLS client) |
+| Cross-replica fanout delivery state machine | `runtime.fanout_driver` | Implemented (exact tenant+room match, bounded FIFO idempotency, 8000-byte payload gate, redacted report) |
 
 ## New in 0.8.0
 
